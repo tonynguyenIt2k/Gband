@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BandNavApplication
+import com.example.BuildConfig
 import com.example.model.AppThemeMode
 import com.example.model.BandDisplayMode
 import com.example.model.BandNavPreferences
@@ -20,11 +21,15 @@ import com.example.model.SyncLogEntry
 import com.example.model.TravelMode
 import com.example.model.VibrationDistanceOption
 import com.example.model.WristOrientation
+import com.example.util.GitHubReleaseInfo
+import com.example.util.GitHubUpdateChecker
 import com.example.util.MapsIntentHelper
+import com.example.util.UpdateCheckResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,7 +54,9 @@ data class BandNavUiState(
     val listenerBound: Boolean = false,
     val readiness: SystemReadiness = SystemReadiness(),
     val destinationInput: String = "",
-    val selectedTravelMode: TravelMode = TravelMode.MOTORCYCLE
+    val selectedTravelMode: TravelMode = TravelMode.MOTORCYCLE,
+    val currentAppVersion: String = BuildConfig.VERSION_NAME,
+    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle
 )
 
 class BandNavViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,6 +67,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     private val _readiness = MutableStateFlow(computeReadiness())
     private val _destinationInput = MutableStateFlow("")
     private val _travelMode = MutableStateFlow(TravelMode.MOTORCYCLE)
+    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
 
     private val coreFlow = combine(
         repo.connectionState,
@@ -77,7 +85,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.listenerConnected,
         _readiness,
         _destinationInput,
-        _travelMode
+        _travelMode,
+        _updateCheckResult
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -85,7 +94,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             listenerBound = values[2] as Boolean,
             readiness = values[3] as SystemReadiness,
             destinationInput = values[4] as String,
-            travelMode = values[5] as TravelMode
+            travelMode = values[5] as TravelMode,
+            updateCheckResult = values[6] as UpdateCheckResult
         )
     }
 
@@ -101,7 +111,9 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             listenerBound = sec.listenerBound,
             readiness = sec.readiness,
             destinationInput = sec.destinationInput,
-            selectedTravelMode = sec.travelMode
+            selectedTravelMode = sec.travelMode,
+            currentAppVersion = BuildConfig.VERSION_NAME,
+            updateCheckResult = sec.updateCheckResult
         )
     }.stateIn(
         scope = viewModelScope,
@@ -123,11 +135,18 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val listenerBound: Boolean,
         val readiness: SystemReadiness,
         val destinationInput: String,
-        val travelMode: TravelMode
+        val travelMode: TravelMode,
+        val updateCheckResult: UpdateCheckResult
     )
 
     init {
         refreshSystemStatus()
+        viewModelScope.launch {
+            val prefs = repo.preferencesRepository.preferencesFlow.first()
+            if (prefs.autoCheckUpdates && GitHubUpdateChecker.isValidRepoSlug(prefs.githubRepoSlug)) {
+                checkForUpdatesNow(prefs.githubRepoSlug)
+            }
+        }
     }
 
     fun refreshSystemStatus() {
@@ -282,6 +301,49 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearLogs() {
         repo.clearLogs()
+    }
+
+    // GitHub Auto-Update actions
+    fun saveGitHubRepoSlug(rawSlug: String) {
+        val normalized = GitHubUpdateChecker.normalizeRepoSlug(rawSlug)
+        viewModelScope.launch {
+            repo.preferencesRepository.setGitHubRepoSlug(normalized)
+            if (GitHubUpdateChecker.isValidRepoSlug(normalized)) {
+                checkForUpdatesNow(normalized)
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setAutoCheckUpdates(enabled) }
+    }
+
+    fun checkForUpdatesNow(repoOverride: String? = null) {
+        val slug = (repoOverride ?: uiState.value.preferences.githubRepoSlug).trim()
+        viewModelScope.launch {
+            _updateCheckResult.value = UpdateCheckResult.Checking
+            val result = GitHubUpdateChecker.checkLatestRelease(
+                repoInput = slug,
+                currentVersionName = BuildConfig.VERSION_NAME
+            )
+            _updateCheckResult.value = result
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    repo.appendLog("GitHub Update", "Có bản mới ${result.release.tagName}", true)
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    repo.appendLog("GitHub Update", "Đang dùng bản mới nhất v${result.currentVersion}", true)
+                }
+                is UpdateCheckResult.Error -> {
+                    repo.appendLog("GitHub Update", result.message, false)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openUpdateDownload(release: GitHubReleaseInfo): Boolean {
+        return GitHubUpdateChecker.openDownloadInBrowser(appContext, release)
     }
 
     override fun onCleared() {

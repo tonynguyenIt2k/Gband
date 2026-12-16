@@ -49,6 +49,10 @@ class PreferencesRepository(private val context: Context) {
         val UI_BRIGHTNESS = stringPreferencesKey("ui_brightness")
         val UI_VIBRATION_DISTANCE = stringPreferencesKey("ui_vibration_distance")
         val UI_WRIST_ORIENTATION = stringPreferencesKey("ui_wrist_orientation")
+
+        // GitHub auto-update keys
+        val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val preferencesFlow: Flow<BandNavPreferences> = context.bandNavDataStore.data.map { prefs ->
@@ -94,7 +98,9 @@ class PreferencesRepository(private val context: Context) {
             lastDeviceName = prefs[Keys.LAST_DEVICE_NAME],
             lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS],
             savedPlaces = places,
-            interfaceConfig = interfaceConfig
+            interfaceConfig = interfaceConfig,
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -213,5 +219,13 @@ class PreferencesRepository(private val context: Context) {
                 .filter { it.isNotEmpty() && it != place }
             prefs[Keys.SAVED_PLACES] = updated.joinToString("\n")
         }
+    }
+
+    suspend fun setGitHubRepoSlug(slug: String) {
+        context.bandNavDataStore.edit { it[Keys.GITHUB_REPO_SLUG] = slug.trim() }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.bandNavDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 }

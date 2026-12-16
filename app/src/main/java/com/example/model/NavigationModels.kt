@@ -159,5 +159,7 @@ data class BandNavPreferences(
     val lastDeviceName: String? = null,
     val lastDeviceAddress: String? = null,
     val savedPlaces: List<String> = emptyList(),
-    val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig()
+    val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig(),
+    val githubRepoSlug: String = "",
+    val autoCheckUpdates: Boolean = true
 )

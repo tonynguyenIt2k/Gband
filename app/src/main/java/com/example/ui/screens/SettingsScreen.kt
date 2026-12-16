@@ -21,19 +21,30 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,6 +59,8 @@ import com.example.model.DeliveryMode
 import com.example.ui.BandNavUiState
 import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.GitHubReleaseInfo
+import com.example.util.UpdateCheckResult
 
 @Composable
 fun SettingsScreen(
@@ -60,9 +73,19 @@ fun SettingsScreen(
     onToggleForegroundBridge: (Boolean) -> Unit,
     onOpenMiFitness: () -> Unit,
     onClearLogs: () -> Unit,
+    onSaveGitHubRepo: (String) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: (String?) -> Unit,
+    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val prefs = uiState.preferences
+    var repoDraft by remember { mutableStateOf(prefs.githubRepoSlug) }
+    LaunchedEffect(prefs.githubRepoSlug) {
+        if (prefs.githubRepoSlug.isNotBlank() && repoDraft.isBlank()) {
+            repoDraft = prefs.githubRepoSlug
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -153,6 +176,197 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // GitHub APK Auto-Build & Auto-Update Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Cập nhật APK từ GitHub",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = "v${uiState.currentAppVersion}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Mỗi khi bạn đẩy code lên GitHub, GitHub Actions sẽ tự động build tệp APK mới vào mục Releases. Nhập tên repo để ứng dụng tự kiểm tra bản mới.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = repoDraft,
+                            onValueChange = { repoDraft = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_repo_input"),
+                            label = { Text("GitHub Repo (vd: ten-ban/bandnav-11)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+
+                        SettingToggleRow(
+                            title = "Tự động kiểm tra bản mới",
+                            subtitle = "Tự quét GitHub Releases mỗi khi mở BandNav 11.",
+                            checked = prefs.autoCheckUpdates,
+                            testTag = "switch_auto_check_updates",
+                            onCheckedChange = onToggleAutoCheckUpdates
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onSaveGitHubRepo(repoDraft) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_github_repo_button"),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text("Lưu & Kiểm tra")
+                            }
+                            Button(
+                                onClick = { onCheckUpdatesNow(repoDraft.ifBlank { null }) },
+                                enabled = uiState.updateCheckResult !is UpdateCheckResult.Checking,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("check_updates_now_button"),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                if (uiState.updateCheckResult is UpdateCheckResult.Checking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Đang kiểm tra…")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Kiểm tra ngay")
+                                }
+                            }
+                        }
+
+                        when (val check = uiState.updateCheckResult) {
+                            is UpdateCheckResult.UpdateAvailable -> {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Có phiên bản mới: ${check.release.tagName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        if (check.release.releaseNotes.isNotBlank()) {
+                                            Text(
+                                                text = check.release.releaseNotes.take(180),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onDownloadUpdate(check.release) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("download_apk_update_button"),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Mở trình duyệt tải APK mới")
+                                        }
+                                    }
+                                }
+                            }
+
+                            is UpdateCheckResult.UpToDate -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = BadgeGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Bạn đang dùng phiên bản mới nhất (v${check.currentVersion})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BadgeGreen
+                                    )
+                                }
+                            }
+
+                            is UpdateCheckResult.Error -> {
+                                Text(
+                                    text = check.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            else -> Unit
                         }
                     }
                 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
@@ -77,6 +78,8 @@ import com.example.ui.theme.BadgeIndigo
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.XiaomiOrange
+import com.example.util.GitHubReleaseInfo
+import com.example.util.UpdateCheckResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +96,7 @@ fun WatchDashboardScreen(
     onRequestEnableBluetooth: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenMiFitness: () -> Unit,
+    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showBandsSheet by remember { mutableStateOf(false) }
@@ -287,6 +291,60 @@ fun WatchDashboardScreen(
                                     }
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Auto-detected GitHub APK Update Banner
+                val availableUpdate = uiState.updateCheckResult as? UpdateCheckResult.UpdateAvailable
+                if (availableUpdate != null) {
+                    Surface(
+                        onClick = { onDownloadUpdate(availableUpdate.release) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("watch_update_available_banner"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Có bản mới ${availableUpdate.release.tagName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Nhấn để tải APK mới nhất từ GitHub",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Text(
+                                text = "Tải APK",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

@@ -324,6 +324,14 @@ fun BandNavApp(
                                                 snackbarHostState.showSnackbar("Chưa cài đặt Mi Fitness trên thiết bị")
                                             }
                                         }
+                                    },
+                                    onDownloadUpdate = { release ->
+                                        val opened = viewModel.openUpdateDownload(release)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở liên kết tải APK")
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -407,7 +415,23 @@ fun BandNavApp(
                                             }
                                         }
                                     },
-                                    onClearLogs = viewModel::clearLogs
+                                    onClearLogs = viewModel::clearLogs,
+                                    onSaveGitHubRepo = { slug ->
+                                        viewModel.saveGitHubRepoSlug(slug)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã lưu GitHub repo và kiểm tra bản mới")
+                                        }
+                                    },
+                                    onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                                    onCheckUpdatesNow = viewModel::checkForUpdatesNow,
+                                    onDownloadUpdate = { release ->
+                                        val opened = viewModel.openUpdateDownload(release)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở liên kết tải APK")
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }

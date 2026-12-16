@@ -138,11 +138,18 @@ jobs:
             -PappVersionCode=${{ steps.version.outputs.version_code }} \
             -PappVersionName=${{ steps.version.outputs.version_name }}
 
-      - name: Align, Sign (v1/v2/v3), and Verify APK
+      - name: Align (16 KB), Sign (v2/v3), and Verify APK
         run: |
           BUILD_TOOLS=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
           OUT_APK="BandNav11-${{ steps.version.outputs.tag_name }}.apk"
-          "$BUILD_TOOLS/zipalign" -f -p 4 app/build/outputs/apk/debug/app-debug.apk aligned.apk
+          # Android 15/16 (targetSdk 36) requires 16 KB page alignment (-P 16) for uncompressed .so libraries.
+          # Never use `-p 4` which downgrades AGP's 16 KB alignment to 4 KB and triggers "package appears to be invalid".
+          if "$BUILD_TOOLS/zipalign" -f -P 16 4 app/build/outputs/apk/debug/app-debug.apk aligned.apk; then
+            echo "Aligned APK with 16 KB page alignment (-P 16 4)"
+          else
+            echo "zipalign -P 16 unsupported; preserving AGP-aligned APK"
+            cp -f app/build/outputs/apk/debug/app-debug.apk aligned.apk
+          fi
           "$BUILD_TOOLS/apksigner" sign \
             --ks debug.keystore \
             --ks-pass pass:android \
@@ -154,6 +161,7 @@ jobs:
             --out "$OUT_APK" \
             aligned.apk
           rm -f aligned.apk
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$OUT_APK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
           zip -q -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/ -x "vela-bandnav-app/node_modules/*" "vela-bandnav-app/sign/*"
 

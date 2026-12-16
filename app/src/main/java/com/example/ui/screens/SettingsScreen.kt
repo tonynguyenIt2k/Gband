@@ -154,20 +154,25 @@ fun SettingsScreen(
                             ) {
                                 AppThemeMode.entries.forEach { mode ->
                                     val selected = prefs.themeMode == mode
+                                    val pillWeight = if (mode == AppThemeMode.SYSTEM) 1.5f else 0.75f
                                     Surface(
                                         onClick = { onSelectThemeMode(mode) },
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .weight(pillWeight)
                                             .height(48.dp)
                                             .testTag("theme_mode_${mode.name.lowercase()}"),
                                         shape = RoundedCornerShape(50),
                                         color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                                         shadowElevation = if (selected) 2.dp else 0.dp
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             Text(
                                                 text = mode.labelVi,
                                                 style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontSize = 13.sp,
                                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                                 ),
                                                 color = if (selected) {
@@ -175,7 +180,8 @@ fun SettingsScreen(
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -598,6 +604,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -609,7 +616,9 @@ fun SettingsScreen(
                                 Text(
                                     text = stringResource(R.string.settings_logs_title),
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             if (uiState.syncLogs.isNotEmpty()) {

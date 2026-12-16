@@ -314,7 +314,7 @@ fun WatchConnectionScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Lưu file bandnav11.rpk (cài qua Notify)",
+                                text = "Lưu file bandnav11.rpk",
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

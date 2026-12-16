@@ -6,7 +6,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.crypto.Cipher
 import javax.crypto.Mac
-import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -15,9 +14,12 @@ import javax.crypto.spec.SecretKeySpec
  * - CRC16-ARC (poly 0xA001 reflected, init 0x0000) over body bytes
  * - L2 Data body: [channel: u8] [opcode: u8] [payload...]
  *   - channel 1 = Protobuf (WearPacket), channel 2 = Mass (bulk RPK file chunks)
- *   - opcode 1 = Plain, opcode 2 = Encrypted (AES-128-CTR)
+ *   - opcode 1 = Plain, opcode 2 = Encrypted (AES-128-CCM with 4-byte MIC tag)
  * - HKDF-SHA256 ("miwear-auth") deriving decKey/encKey/decNonce/encNonce from authKey + nonces
- * - Minimal Protobuf wire encoder & decoder for WearPacket (ACCOUNT auth + THIRDPARTY_APP)
+ * - Verified WearPacket / Account Protobuf fields:
+ *   - Account.phoneNonce = field 30 ({ bytes nonce = 1 })
+ *   - Account.watchNonce = field 31 ({ bytes nonce = 1; bytes hmac = 2 })
+ *   - Account.authStep3  = field 32 ({ bytes encryptedNonces = 1; bytes encryptedDeviceInfo = 2 })
  */
 object XiaomiVelaProto {
 
@@ -38,10 +40,13 @@ object XiaomiVelaProto {
 
     // WearPacket types & IDs
     const val PACKET_TYPE_ACCOUNT = 1
+    const val PACKET_TYPE_MASS = 17
     const val PACKET_TYPE_THIRDPARTY_APP = 20
 
-    const val AUTH_ID_VERIFY = 26   // 0x1A: AuthAppVerify / AuthDeviceVerify
-    const val AUTH_ID_CONFIRM = 27  // 0x1B: AuthAppConfirm / AuthDeviceConfirm
+    const val AUTH_ID_VERIFY = 26   // Step 1/2: PhoneNonce -> WatchNonce
+    const val AUTH_ID_CONFIRM = 27  // Step 3/4: AuthStep3 -> AuthConfirm
+
+    const val MASS_DATA_TYPE_RPK = 16 // 0x10: QuickApp / .rpk bundle
 
     data class L1Frame(
         val type: Byte,
@@ -92,9 +97,9 @@ object XiaomiVelaProto {
 
     /**
      * Vela-v5 SessionConfig frame (type=0x02): negotiates MTU & window parameters on SPP open.
+     * Verified against real Xiaomi Smart Band 11 (replied immediately with type=2, seq=0, 22B TLV).
      */
     fun buildSessionConfigFrame(seq: Int): ByteArray {
-        // Standard MiWear SPP SessionConfig payload: version=1, maxPacketSize=1024 (0x0400 LE), window=4
         val body = byteArrayOf(0x01, 0x00, 0x04, 0x04)
         return buildL1Frame(FRAME_SESSION_CONFIG, seq, body)
     }
@@ -114,7 +119,6 @@ object XiaomiVelaProto {
 
     /**
      * Reads one 0xA5A5-framed L1 packet from an RFCOMM InputStream with timeout.
-     * Also returns any raw leading bytes if the device spoke a non-A5A5 protocol for diagnostics.
      */
     fun readNextFrame(
         input: InputStream,
@@ -126,7 +130,7 @@ object XiaomiVelaProto {
 
         while (System.currentTimeMillis() < deadline) {
             if (input.available() <= 0) {
-                Thread.sleep(20L)
+                Thread.sleep(18L)
                 continue
             }
             val b = input.read()
@@ -135,7 +139,6 @@ object XiaomiVelaProto {
 
             if (b.toByte() == MAGIC_BYTE) {
                 if (seenFirstMagic) {
-                    // Found 0xA5 0xA5 sync header! Read remaining 6 header bytes.
                     val headerRest = readExact(input, 6, deadline) ?: return null
                     rawCaptureOut?.write(headerRest)
                     val type = headerRest[0]
@@ -173,7 +176,7 @@ object XiaomiVelaProto {
     }
 
     // =========================================================================
-    // Cryptography: HKDF-SHA256 ("miwear-auth"), HMAC-SHA256, AES-128-CTR
+    // Cryptography: HKDF-SHA256 ("miwear-auth"), HMAC-SHA256, RFC 3610 AES-128-CCM
     // =========================================================================
 
     fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
@@ -211,17 +214,120 @@ object XiaomiVelaProto {
         )
     }
 
-    fun aes128CtrCrypt(key16: ByteArray, nonce4: ByteArray, counter: Int, input: ByteArray): ByteArray {
-        // Construct 16-byte AES-CTR IV: [nonce4 (4B)] [0x00*8] [counter (4B BE)]
-        val iv = ByteArray(16)
-        System.arraycopy(nonce4, 0, iv, 0, minOf(4, nonce4.size))
-        iv[12] = ((counter ushr 24) and 0xFF).toByte()
-        iv[13] = ((counter ushr 16) and 0xFF).toByte()
-        iv[14] = ((counter ushr 8) and 0xFF).toByte()
-        iv[15] = (counter and 0xFF).toByte()
-        val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"), IvParameterSpec(iv))
-        return cipher.doFinal(input)
+    /**
+     * Constructs the 12-byte MiWear AES-CCM nonce:
+     * `nonce4 (4B) + counterHi (u32 LE) + counterLo (u32 LE)`.
+     */
+    fun buildCcmNonce12(nonce4: ByteArray, counterLo: Int = 0, counterHi: Int = 0): ByteArray {
+        val out = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+        out.put(nonce4, 0, minOf(4, nonce4.size))
+        if (nonce4.size < 4) out.put(ByteArray(4 - nonce4.size))
+        out.putInt(counterHi)
+        out.putInt(counterLo)
+        return out.array()
+    }
+
+    /**
+     * Pure-Kotlin RFC 3610 AES-128-CCM encryption (12-byte nonce, L=3, 4-byte MIC tag, no AAD)
+     * implemented over Android's universally available `AES/ECB/NoPadding` primitive.
+     */
+    fun aes128CcmEncrypt(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        plaintext: ByteArray,
+        tagLen: Int = 4
+    ): ByteArray {
+        require(nonce12.size == 12) { "AES-CCM requires a 12-byte nonce" }
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+        ecb.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"))
+
+        val l = 3 // 15 - 12
+        val msgLen = plaintext.size
+
+        // 1. CBC-MAC over B_0 || padded plaintext
+        val b0 = ByteArray(16)
+        b0[0] = ((((tagLen - 2) / 2) shl 3) or (l - 1)).toByte()
+        System.arraycopy(nonce12, 0, b0, 1, 12)
+        b0[13] = ((msgLen ushr 16) and 0xFF).toByte()
+        b0[14] = ((msgLen ushr 8) and 0xFF).toByte()
+        b0[15] = (msgLen and 0xFF).toByte()
+
+        var x = ecb.doFinal(b0)
+        var offset = 0
+        val block = ByteArray(16)
+        while (offset < msgLen) {
+            block.fill(0)
+            val chunk = minOf(16, msgLen - offset)
+            System.arraycopy(plaintext, offset, block, 0, chunk)
+            for (i in 0 until 16) block[i] = (block[i].toInt() xor x[i].toInt()).toByte()
+            x = ecb.doFinal(block)
+            offset += 16
+        }
+        val rawTag = x.copyOfRange(0, tagLen)
+
+        // 2. CTR encryption for tag (counter=0) and plaintext (counter=1..)
+        val a0 = ByteArray(16)
+        a0[0] = (l - 1).toByte()
+        System.arraycopy(nonce12, 0, a0, 1, 12)
+        val s0 = ecb.doFinal(a0)
+        val encTag = ByteArray(tagLen) { i -> (rawTag[i].toInt() xor s0[i].toInt()).toByte() }
+
+        val ciphertext = ByteArray(msgLen)
+        var ctr = 1
+        offset = 0
+        while (offset < msgLen) {
+            val ai = ByteArray(16)
+            ai[0] = (l - 1).toByte()
+            System.arraycopy(nonce12, 0, ai, 1, 12)
+            ai[13] = ((ctr ushr 16) and 0xFF).toByte()
+            ai[14] = ((ctr ushr 8) and 0xFF).toByte()
+            ai[15] = (ctr and 0xFF).toByte()
+            val si = ecb.doFinal(ai)
+            val chunk = minOf(16, msgLen - offset)
+            for (i in 0 until chunk) {
+                ciphertext[offset + i] = (plaintext[offset + i].toInt() xor si[i].toInt()).toByte()
+            }
+            offset += 16
+            ctr++
+        }
+
+        return ciphertext + encTag
+    }
+
+    /**
+     * Pure-Kotlin RFC 3610 AES-128-CCM decryption (12-byte nonce, 4-byte MIC tag).
+     * Returns decrypted plaintext (even if tag mismatch, caller can inspect).
+     */
+    fun aes128CcmDecrypt(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        ciphertextWithTag: ByteArray,
+        tagLen: Int = 4
+    ): ByteArray {
+        if (ciphertextWithTag.size <= tagLen) return ByteArray(0)
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+        ecb.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"))
+        val l = 3
+        val msgLen = ciphertextWithTag.size - tagLen
+        val plaintext = ByteArray(msgLen)
+        var ctr = 1
+        var offset = 0
+        while (offset < msgLen) {
+            val ai = ByteArray(16)
+            ai[0] = (l - 1).toByte()
+            System.arraycopy(nonce12, 0, ai, 1, 12)
+            ai[13] = ((ctr ushr 16) and 0xFF).toByte()
+            ai[14] = ((ctr ushr 8) and 0xFF).toByte()
+            ai[15] = (ctr and 0xFF).toByte()
+            val si = ecb.doFinal(ai)
+            val chunk = minOf(16, msgLen - offset)
+            for (i in 0 until chunk) {
+                plaintext[offset + i] = (ciphertextWithTag[offset + i].toInt() xor si[i].toInt()).toByte()
+            }
+            offset += 16
+            ctr++
+        }
+        return plaintext
     }
 
     // =========================================================================
@@ -315,60 +421,75 @@ object XiaomiVelaProto {
     }
 
     // =========================================================================
-    // WearPacket Builders (Account Auth & ThirdPartyApp RPK Install)
+    // WearPacket Builders (Account Auth & MASS / ThirdPartyApp RPK Install)
     // =========================================================================
 
     /**
-     * WearPacket: type=1 (ACCOUNT), id=26 (AUTH_APP_VERIFY), account.authAppVerify.nonce = phoneNonce
+     * Step 1: WearPacket { type=1 (ACCOUNT), id=26, account(3) { phoneNonce(30) { nonce(1) = phoneNonce } } }
      */
     fun buildAuthAppVerifyPacket(phoneNonce: ByteArray): ByteArray {
-        val authAppVerify = encodeBytesField(1, phoneNonce)
-        // Account submessage: authAppVerify is field 1 (or 11 in older schemas)
-        val accountMsg = encodeBytesField(1, authAppVerify)
+        val phoneNonceMsg = encodeBytesField(1, phoneNonce)
+        val accountMsg = encodeBytesField(30, phoneNonceMsg)
         return encodeVarintField(1, PACKET_TYPE_ACCOUNT.toLong()) +
             encodeVarintField(2, AUTH_ID_VERIFY.toLong()) +
             encodeBytesField(3, accountMsg)
     }
 
     /**
-     * WearPacket: type=1 (ACCOUNT), id=27 (AUTH_APP_CONFIRM)
+     * Step 3: WearPacket { type=1 (ACCOUNT), id=27, account(3) { authStep3(32) { encryptedNonces(1), encryptedDeviceInfo(2) } } }
      */
-    fun buildAuthAppConfirmPacket(appSign: ByteArray, encryptedDeviceInfo: ByteArray): ByteArray {
-        val confirmMsg = encodeBytesField(1, appSign) + encodeBytesField(2, encryptedDeviceInfo)
-        val accountMsg = encodeBytesField(3, confirmMsg)
+    fun buildAuthStep3Packet(encryptedNonces: ByteArray, encryptedDeviceInfo: ByteArray): ByteArray {
+        val authStep3Msg = encodeBytesField(1, encryptedNonces) +
+            encodeBytesField(2, encryptedDeviceInfo)
+        val accountMsg = encodeBytesField(32, authStep3Msg)
         return encodeVarintField(1, PACKET_TYPE_ACCOUNT.toLong()) +
             encodeVarintField(2, AUTH_ID_CONFIRM.toLong()) +
             encodeBytesField(3, accountMsg)
     }
 
     /**
-     * WearPacket: type=20 (THIRDPARTY_APP), prepareInstall with package name, RPK size & MD5
+     * MASS PrepareRequest: WearPacket { type=17 (MASS), id=1, mass(19) { prepareRequest(1) { dataType(1)=16, dataId(2)=md5Bytes, dataLength(3)=size } } }
      */
-    fun buildPrepareInstallRpkPacket(
-        packageName: String,
-        rpkSizeBytes: Int,
-        md5Hex: String
+    fun buildMassPrepareRequestPacket(
+        md5Bytes: ByteArray,
+        rpkSizeBytes: Int
     ): ByteArray {
-        val installReq = encodeStringField(1, packageName) +
-            encodeVarintField(2, rpkSizeBytes.toLong()) +
-            encodeStringField(3, md5Hex)
-        val thirdPartyContainer = encodeBytesField(1, installReq)
-        // Container tag rule: type + 2 => 20 + 2 = 22
-        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+        val prepareReq = encodeVarintField(1, MASS_DATA_TYPE_RPK.toLong()) +
+            encodeBytesField(2, md5Bytes) +
+            encodeVarintField(3, rpkSizeBytes.toLong())
+        val massContainer = encodeBytesField(1, prepareReq)
+        // Container tag rule: type + 2 => 17 + 2 = 19
+        return encodeVarintField(1, PACKET_TYPE_MASS.toLong()) +
             encodeVarintField(2, 1L) +
-            encodeBytesField(22, thirdPartyContainer)
+            encodeBytesField(19, massContainer)
     }
 
     /**
-     * Recursively searches a WearPacket protobuf response for watchNonce (16 bytes) and watchSign (32 bytes).
+     * Extracts WatchNonce (field 31 inside Account(3): nonce(1)=16B, hmac(2)=32B),
+     * with recursive fallback across nested byte fields.
      */
-    fun extractWatchNonceAndSign(packetBytes: ByteArray): Pair<ByteArray, ByteArray>? {
+    fun extractWatchNonceAndHmac(packetBytes: ByteArray): Pair<ByteArray, ByteArray>? {
+        val topFields = decodeProtoFields(packetBytes)
+        val accountBytes = topFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }?.bytesValue
+        if (accountBytes != null) {
+            val accFields = decodeProtoFields(accountBytes)
+            val watchNonceBytes = accFields.firstOrNull { it.fieldNumber == 31 && it.wireType == 2 }?.bytesValue
+            if (watchNonceBytes != null) {
+                val wnFields = decodeProtoFields(watchNonceBytes)
+                val nonce = wnFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue
+                val hmac = wnFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 2 }?.bytesValue
+                if (nonce != null && nonce.size == 16) {
+                    return nonce to (hmac ?: ByteArray(0))
+                }
+            }
+        }
+        // Fallback recursive scan for 16-byte nonce and 32-byte HMAC
         val found16 = mutableListOf<ByteArray>()
         val found32 = mutableListOf<ByteArray>()
         collectByteFields(packetBytes, depth = 0, found16 = found16, found32 = found32)
         val nonce = found16.firstOrNull() ?: return null
-        val sign = found32.firstOrNull() ?: found16.getOrNull(1) ?: ByteArray(0)
-        return nonce to sign
+        val hmac = found32.firstOrNull() ?: found16.getOrNull(1) ?: ByteArray(0)
+        return nonce to hmac
     }
 
     private fun collectByteFields(
@@ -392,7 +513,7 @@ object XiaomiVelaProto {
         }
     }
 
-    fun bytesToHexPreview(bytes: ByteArray, maxBytes: Int = 20): String {
+    fun bytesToHexPreview(bytes: ByteArray, maxBytes: Int = 24): String {
         if (bytes.isEmpty()) return "(trống)"
         val slice = bytes.take(maxBytes)
         val hex = slice.joinToString(" ") { String.format("%02X", it.toInt() and 0xFF) }

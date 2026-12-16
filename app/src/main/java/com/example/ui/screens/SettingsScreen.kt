@@ -695,6 +695,71 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                // Open-Source & Attribution Card ("Nguồn mở và ghi công")
+                OpenSourceCreditsCard()
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenSourceCreditsCard() {
+    val credits = listOf(
+        Triple("© OpenStreetMap contributors", "Đường, địa điểm và tên đường", "ODbL 1.0"),
+        Triple("Esri, Maxar, Earthstar Geographics", "Ảnh vệ tinh bản đồ", "ArcGIS World Imagery"),
+        Triple("Photon (Komoot)", "Tìm địa điểm & trạm gần đây", "Apache 2.0"),
+        Triple("OSRM Routing Engine", "Tính toán tuyến đường & nhiều phương án", "BSD-2-Clause"),
+        Triple("Android Text-to-Speech", "Giọng đọc dẫn đường tiếng Việt ngoại tuyến", "Apache 2.0")
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Nguồn mở và ghi công",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "BandNav 11 sử dụng các nguồn dữ liệu và công cụ nguồn mở miễn phí dưới đây:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            credits.forEachIndexed { idx, (name, role, license) ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = role,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = license,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }

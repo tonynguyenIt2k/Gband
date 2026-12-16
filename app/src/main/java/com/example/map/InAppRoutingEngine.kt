@@ -18,14 +18,16 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Real OpenStreetMap Nominatim place search / reverse geocoding and OSRM turn-by-turn routing engine.
- * Requires zero API keys and translates every OSRM maneuver cleanly into natural Vietnamese.
+ * Open-source place search & turn-by-turn routing engine with zero API keys required:
+ * - Search: Photon (Komoot/OSM) primary for ultra-fast Vietnamese street & POI autocomplete,
+ *   with OpenStreetMap Nominatim automatic fallback.
+ * - Routing: OSRM multi-alternative turn-by-turn routing with Vietnamese maneuver generation.
  */
 object InAppRoutingEngine {
 
-    private const val USER_AGENT = "BandNav11/1.2 (Android MiBand11 Navigation)"
-    private const val CONNECT_TIMEOUT_MS = 8_000
-    private const val READ_TIMEOUT_MS = 10_000
+    private const val USER_AGENT = "BandNav11/1.4 (Android; com.aistudio.bandnav.mxbvkp)"
+    private const val CONNECT_TIMEOUT_MS = 7_500
+    private const val READ_TIMEOUT_MS = 9_500
 
     suspend fun searchPlaces(
         query: String,
@@ -34,7 +36,83 @@ object InAppRoutingEngine {
         val cleaned = query.trim()
         if (cleaned.length < 2) return@withContext emptyList()
 
-        val encoded = URLEncoder.encode(cleaned, "UTF-8")
+        // Primary: Photon (fast OpenStreetMap autocomplete biased to user GPS)
+        val photonResults = searchPhoton(cleaned, biasLocation)
+        if (photonResults.isNotEmpty()) return@withContext photonResults
+
+        // Fallback: OpenStreetMap Nominatim
+        searchNominatim(cleaned, biasLocation)
+    }
+
+    private fun searchPhoton(query: String, biasLocation: GeoPoint?): List<PlaceSearchResult> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val biasParam = if (biasLocation != null) {
+            String.format(Locale.US, "&lat=%.5f&lon=%.5f", biasLocation.lat, biasLocation.lon)
+        } else {
+            ""
+        }
+        val urlStr = "https://photon.komoot.io/api/?q=$encoded&limit=8$biasParam"
+        val body = httpGetText(urlStr) ?: return emptyList()
+        return try {
+            val features = JSONObject(body).optJSONArray("features") ?: return emptyList()
+            val results = mutableListOf<PlaceSearchResult>()
+            val seen = HashSet<String>()
+            for (i in 0 until features.length()) {
+                val feat = features.optJSONObject(i) ?: continue
+                val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                if (coords.length() < 2) continue
+                val lon = coords.optDouble(0)
+                val lat = coords.optDouble(1)
+                val props = feat.optJSONObject("properties") ?: continue
+
+                val name = props.optString("name").trim()
+                val house = props.optString("housenumber").trim()
+                val street = props.optString("street").trim()
+                val locality = props.optString("locality").ifBlank { props.optString("district") }.trim()
+                val city = props.optString("city").ifBlank { props.optString("county") }.trim()
+                val state = props.optString("state").trim()
+                val country = props.optString("country").trim()
+
+                val shortName = when {
+                    name.isNotBlank() -> name
+                    house.isNotBlank() && street.isNotBlank() -> "$house $street"
+                    street.isNotBlank() -> street
+                    locality.isNotBlank() -> locality
+                    else -> query
+                }
+                val detailParts = listOf(
+                    if (name.isNotBlank() && street.isNotBlank()) {
+                        if (house.isNotBlank()) "$house $street" else street
+                    } else {
+                        ""
+                    },
+                    locality,
+                    city,
+                    state,
+                    country
+                ).filter { it.isNotBlank() && !it.equals(shortName, ignoreCase = true) }
+                    .distinct()
+                    .take(4)
+
+                val addressDetail = detailParts.joinToString(", ").ifBlank { shortName }
+                val dedupKey = "${shortName.lowercase()}|${addressDetail.lowercase()}"
+                if (seen.add(dedupKey)) {
+                    results += PlaceSearchResult(
+                        displayName = if (addressDetail != shortName) "$shortName, $addressDetail" else shortName,
+                        shortName = shortName,
+                        addressDetail = addressDetail,
+                        point = GeoPoint(lat, lon)
+                    )
+                }
+            }
+            results
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun searchNominatim(query: String, biasLocation: GeoPoint?): List<PlaceSearchResult> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
         val viewBoxParam = if (biasLocation != null) {
             val d = 0.25
             String.format(
@@ -50,9 +128,8 @@ object InAppRoutingEngine {
         }
         val urlStr = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1" +
             "&accept-language=vi&limit=6&q=$encoded$viewBoxParam"
-
-        val body = httpGetText(urlStr) ?: return@withContext emptyList()
-        try {
+        val body = httpGetText(urlStr) ?: return emptyList()
+        return try {
             val array = JSONArray(body)
             val results = mutableListOf<PlaceSearchResult>()
             for (i in 0 until array.length()) {
@@ -62,7 +139,7 @@ object InAppRoutingEngine {
                 val fullDisplay = obj.optString("display_name").trim()
                 val nameField = obj.optString("name").trim()
                 val parts = fullDisplay.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                val shortName = nameField.ifBlank { parts.firstOrNull() ?: cleaned }
+                val shortName = nameField.ifBlank { parts.firstOrNull() ?: query }
                 val detail = if (parts.size > 1) {
                     parts.drop(if (parts.first().equals(shortName, ignoreCase = true)) 1 else 0)
                         .take(3)
@@ -122,12 +199,16 @@ object InAppRoutingEngine {
         }
     }
 
-    suspend fun computeRoute(
+    /**
+     * Computes up to 3 real alternative routes via OSRM for the selected travel mode.
+     */
+    suspend fun computeAlternativeRoutes(
         origin: GeoPoint,
         destination: GeoPoint,
         destinationName: String,
+        destinationSubtitle: String,
         travelMode: TravelMode
-    ): Result<ActiveMapRoute> = withContext(Dispatchers.IO) {
+    ): Result<List<ActiveMapRoute>> = withContext(Dispatchers.IO) {
         val profile = when (travelMode) {
             TravelMode.WALKING -> "foot"
             TravelMode.BICYCLING -> "bike"
@@ -135,7 +216,7 @@ object InAppRoutingEngine {
         }
         val urlStr = String.format(
             Locale.US,
-            "https://router.project-osrm.org/route/v1/%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
+            "https://router.project-osrm.org/route/v1/%s/%.6f,%.6f;%.6f,%.6f?alternatives=3&overview=full&geometries=geojson&steps=true",
             profile,
             origin.lon,
             origin.lat,
@@ -144,7 +225,7 @@ object InAppRoutingEngine {
         )
 
         val body = httpGetText(urlStr)
-            ?: return@withContext Result.failure(IllegalStateException("Không kết nối được máy chủ tuyến đường OSRM"))
+            ?: return@withContext Result.failure(IllegalStateException("Không kết nối được máy chủ tuyến đường"))
 
         try {
             val root = JSONObject(body)
@@ -152,101 +233,166 @@ object InAppRoutingEngine {
                 val msg = root.optString("message").ifBlank { "Không tìm thấy đường đi phù hợp" }
                 return@withContext Result.failure(IllegalStateException(msg))
             }
-            val routes = root.optJSONArray("routes")
-            val firstRoute = routes?.optJSONObject(0)
-                ?: return@withContext Result.failure(IllegalStateException("Không có tuyến đường trả về"))
-
-            val totalDistance = firstRoute.optDouble("distance", 0.0).roundToInt().coerceAtLeast(0)
-            // Slightly adjust motorcycle ETA (~12% faster in urban Vietnam traffic than car OSRM estimate)
-            val rawDuration = firstRoute.optDouble("duration", 0.0)
-            val totalDuration = (if (travelMode == TravelMode.MOTORCYCLE) rawDuration * 0.90 else rawDuration)
-                .roundToInt()
-                .coerceAtLeast(30)
-
-            val polyline = mutableListOf<GeoPoint>()
-            val coords = firstRoute.optJSONObject("geometry")?.optJSONArray("coordinates")
-            if (coords != null) {
-                for (i in 0 until coords.length()) {
-                    val pair = coords.optJSONArray(i) ?: continue
-                    if (pair.length() >= 2) {
-                        polyline += GeoPoint(lat = pair.optDouble(1), lon = pair.optDouble(0))
-                    }
-                }
-            }
-            if (polyline.size < 2) {
-                polyline.clear()
-                polyline += origin
-                polyline += destination
+            val routesArr = root.optJSONArray("routes")
+            if (routesArr == null || routesArr.length() == 0) {
+                return@withContext Result.failure(IllegalStateException("Không có tuyến đường trả về"))
             }
 
-            val parsedSteps = mutableListOf<RouteManeuverStep>()
-            val legs = firstRoute.optJSONArray("legs")
-            val firstLeg = legs?.optJSONObject(0)
-            val stepsArray = firstLeg?.optJSONArray("steps")
-            if (stepsArray != null) {
-                for (i in 0 until stepsArray.length()) {
-                    val stepObj = stepsArray.optJSONObject(i) ?: continue
-                    val maneuverObj = stepObj.optJSONObject("maneuver") ?: continue
-                    val mType = maneuverObj.optString("type")
-                    val modifier = maneuverObj.optString("modifier")
-                    val exitNum = maneuverObj.optInt("exit", 0)
-                    val locArr = maneuverObj.optJSONArray("location")
-                    val stepPoint = if (locArr != null && locArr.length() >= 2) {
-                        GeoPoint(lat = locArr.optDouble(1), lon = locArr.optDouble(0))
-                    } else {
-                        origin
-                    }
-                    val roadName = stepObj.optString("name").trim()
-                    val stepDist = stepObj.optDouble("distance", 0.0).roundToInt().coerceAtLeast(0)
-                    val stepDur = stepObj.optDouble("duration", 0.0).roundToInt().coerceAtLeast(0)
-
-                    val mappedManeuver = mapOsrmManeuver(mType, modifier)
-                    val instructionVi = buildVietnameseInstruction(
-                        maneuverType = mappedManeuver,
-                        osrmType = mType,
-                        roadName = roadName,
-                        exitNumber = exitNum,
-                        destinationName = destinationName
-                    )
-
-                    parsedSteps += RouteManeuverStep(
-                        index = i,
-                        maneuver = mappedManeuver,
-                        instructionVi = instructionVi,
-                        roadName = roadName.ifBlank { destinationName },
-                        distanceMeters = stepDist,
-                        durationSeconds = stepDur,
-                        location = stepPoint
-                    )
-                }
-            }
-
-            if (parsedSteps.isEmpty()) {
-                parsedSteps += RouteManeuverStep(
-                    index = 0,
-                    maneuver = ManeuverType.STRAIGHT,
-                    instructionVi = "Tiếp tục theo tuyến đến $destinationName",
-                    roadName = destinationName,
-                    distanceMeters = totalDistance,
-                    durationSeconds = totalDuration,
-                    location = destination
-                )
-            }
-
-            Result.success(
-                ActiveMapRoute(
-                    destinationName = destinationName,
+            val parsedRoutes = mutableListOf<ActiveMapRoute>()
+            for (rIdx in 0 until minOf(3, routesArr.length())) {
+                val routeObj = routesArr.optJSONObject(rIdx) ?: continue
+                parsedRoutes += parseSingleOsrmRoute(
+                    routeObj = routeObj,
                     origin = origin,
                     destination = destination,
-                    polyline = polyline,
-                    steps = parsedSteps,
-                    totalDistanceMeters = totalDistance,
-                    totalDurationSeconds = totalDuration
+                    destinationName = destinationName,
+                    destinationSubtitle = destinationSubtitle,
+                    travelMode = travelMode
                 )
-            )
+            }
+            if (parsedRoutes.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Không phân tích được tuyến đường"))
+            }
+
+            val minDuration = parsedRoutes.minOf { it.totalDurationSeconds }
+            val marked = parsedRoutes.mapIndexed { idx, r ->
+                val fastest = r.totalDurationSeconds == minDuration &&
+                    (idx == parsedRoutes.indexOfFirst { it.totalDurationSeconds == minDuration })
+                r.copy(isFastest = fastest)
+            }
+            Result.success(marked)
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun parseSingleOsrmRoute(
+        routeObj: JSONObject,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        destinationName: String,
+        destinationSubtitle: String,
+        travelMode: TravelMode
+    ): ActiveMapRoute {
+        val totalDistance = routeObj.optDouble("distance", 0.0).roundToInt().coerceAtLeast(0)
+        val rawDuration = routeObj.optDouble("duration", 0.0)
+        // Adjust duration realistically for Vietnam motorbike / urban traffic speeds
+        val adjustedDuration = when (travelMode) {
+            TravelMode.MOTORCYCLE -> rawDuration * 0.92
+            TravelMode.BICYCLING -> (totalDistance / 4.2).coerceAtLeast(rawDuration * 0.85)
+            TravelMode.WALKING -> (totalDistance / 1.35).coerceAtLeast(rawDuration * 0.85)
+            TravelMode.DRIVING -> rawDuration
+        }.roundToInt().coerceAtLeast(60)
+
+        val polyline = mutableListOf<GeoPoint>()
+        val coords = routeObj.optJSONObject("geometry")?.optJSONArray("coordinates")
+        if (coords != null) {
+            for (i in 0 until coords.length()) {
+                val pair = coords.optJSONArray(i) ?: continue
+                if (pair.length() >= 2) {
+                    polyline += GeoPoint(lat = pair.optDouble(1), lon = pair.optDouble(0))
+                }
+            }
+        }
+        if (polyline.size < 2) {
+            polyline.clear()
+            polyline += origin
+            polyline += destination
+        }
+
+        val parsedSteps = mutableListOf<RouteManeuverStep>()
+        val roadDistances = LinkedHashMap<String, Int>()
+        val legs = routeObj.optJSONArray("legs")
+        val firstLeg = legs?.optJSONObject(0)
+        val legSummary = firstLeg?.optString("summary")?.trim().orEmpty()
+        val stepsArray = firstLeg?.optJSONArray("steps")
+        if (stepsArray != null) {
+            for (i in 0 until stepsArray.length()) {
+                val stepObj = stepsArray.optJSONObject(i) ?: continue
+                val maneuverObj = stepObj.optJSONObject("maneuver") ?: continue
+                val mType = maneuverObj.optString("type")
+                val modifier = maneuverObj.optString("modifier")
+                val exitNum = maneuverObj.optInt("exit", 0)
+                val locArr = maneuverObj.optJSONArray("location")
+                val stepPoint = if (locArr != null && locArr.length() >= 2) {
+                    GeoPoint(lat = locArr.optDouble(1), lon = locArr.optDouble(0))
+                } else {
+                    origin
+                }
+                val roadName = stepObj.optString("name").trim()
+                val stepDist = stepObj.optDouble("distance", 0.0).roundToInt().coerceAtLeast(0)
+                val stepDur = stepObj.optDouble("duration", 0.0).roundToInt().coerceAtLeast(0)
+                if (roadName.isNotBlank()) {
+                    roadDistances[roadName] = (roadDistances[roadName] ?: 0) + stepDist
+                }
+
+                val mappedManeuver = mapOsrmManeuver(mType, modifier)
+                val instructionVi = buildVietnameseInstruction(
+                    maneuverType = mappedManeuver,
+                    osrmType = mType,
+                    roadName = roadName,
+                    exitNumber = exitNum,
+                    destinationName = destinationName
+                )
+
+                parsedSteps += RouteManeuverStep(
+                    index = i,
+                    maneuver = mappedManeuver,
+                    instructionVi = instructionVi,
+                    roadName = roadName.ifBlank { destinationName },
+                    distanceMeters = stepDist,
+                    durationSeconds = stepDur,
+                    location = stepPoint
+                )
+            }
+        }
+
+        if (parsedSteps.isEmpty()) {
+            parsedSteps += RouteManeuverStep(
+                index = 0,
+                maneuver = ManeuverType.STRAIGHT,
+                instructionVi = "Tiếp tục theo tuyến đến $destinationName",
+                roadName = destinationName,
+                distanceMeters = totalDistance,
+                durationSeconds = adjustedDuration,
+                location = destination
+            )
+        }
+
+        val dominantRoad = legSummary.ifBlank {
+            roadDistances.entries.maxByOrNull { it.value }?.key.orEmpty()
+        }
+
+        return ActiveMapRoute(
+            destinationName = destinationName,
+            destinationSubtitle = destinationSubtitle,
+            viaRoad = dominantRoad,
+            origin = origin,
+            destination = destination,
+            polyline = polyline,
+            steps = parsedSteps,
+            totalDistanceMeters = totalDistance,
+            totalDurationSeconds = adjustedDuration
+        )
+    }
+
+    /**
+     * Estimates realistic per-mode durations from the primary route distance/duration so
+     * all 4 mode chips (Ô tô, Xe máy, Xe đạp, Đi bộ) show live ETAs instantly without 4× network calls.
+     */
+    fun estimateModeDurations(primaryRoute: ActiveMapRoute, activeMode: TravelMode): Map<TravelMode, Int> {
+        val dist = primaryRoute.totalDistanceMeters.coerceAtLeast(100)
+        val carBase = when (activeMode) {
+            TravelMode.DRIVING -> primaryRoute.totalDurationSeconds
+            TravelMode.MOTORCYCLE -> (primaryRoute.totalDurationSeconds / 0.92).roundToInt()
+            else -> (dist / 8.5).roundToInt().coerceAtLeast(60)
+        }
+        return mapOf(
+            TravelMode.DRIVING to carBase.coerceAtLeast(60),
+            TravelMode.MOTORCYCLE to (carBase * 0.92).roundToInt().coerceAtLeast(60),
+            TravelMode.BICYCLING to (dist / 4.5).roundToInt().coerceAtLeast(60),
+            TravelMode.WALKING to (dist / 1.35).roundToInt().coerceAtLeast(60)
+        )
     }
 
     private fun mapOsrmManeuver(type: String, modifier: String): ManeuverType {
@@ -318,6 +464,7 @@ object InAppRoutingEngine {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "application/json")
             }

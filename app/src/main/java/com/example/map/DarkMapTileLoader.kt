@@ -18,21 +18,20 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Lightweight two-tier (LRU RAM + cacheDir disk) map tile loader using free, zero-API-key
- * street tile servers (OpenStreetMap primary + Esri World Street Map & OSM-HOT fallbacks).
+ * Lightweight two-tier (LRU RAM + cacheDir disk) map tile loader supporting:
+ * - Street tiles: OpenStreetMap Standard primary + Esri World Street Map & OSM-HOT fallbacks
+ * - Satellite tiles: Esri World Imagery (ArcGIS World_Imagery, zero API key)
  *
- * Dark mode styling is applied on the GPU via ColorMatrix in LiveDarkMapCanvas so toggling
- * light/dark map layers is instantaneous and never re-downloads tiles.
+ * Dark street mode is rendered via GPU ColorMatrix over street tiles so toggling Light/Dark is instant.
  */
 class DarkMapTileLoader(context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // v2 directory cleanly discards any legacy CartoDB "API KEY REQUIRED" tiles cached on disk
     private val legacyCacheDir = File(context.cacheDir, "bandnav_map_tiles")
     private val cacheDir = File(context.cacheDir, "bandnav_map_tiles_v2").apply { mkdirs() }
 
-    private val memoryCache = object : LruCache<String, Bitmap>(160) {}
+    private val memoryCache = object : LruCache<String, Bitmap>(180) {}
     private val inFlightKeys = Collections.synchronizedSet(HashSet<String>())
     private val revisionCounter = AtomicInteger(0)
 
@@ -40,7 +39,6 @@ class DarkMapTileLoader(context: Context) {
     val tileRevision: StateFlow<Int> = _tileRevision.asStateFlow()
 
     init {
-        // Purge old CartoDB cache in background so stale watermarked tiles never linger
         if (legacyCacheDir.exists()) {
             scope.launch {
                 runCatching { legacyCacheDir.deleteRecursively() }
@@ -48,18 +46,19 @@ class DarkMapTileLoader(context: Context) {
         }
     }
 
-    fun getTileOrRequest(zoom: Int, x: Int, y: Int, @Suppress("UNUSED_PARAMETER") darkStyle: Boolean): Bitmap? {
+    fun getTileOrRequest(zoom: Int, x: Int, y: Int, layerStyle: MapLayerStyle): Bitmap? {
         val maxTile = 1 shl zoom
         if (y < 0 || y >= maxTile) return null
         val wrappedX = ((x % maxTile) + maxTile) % maxTile
-        val key = "osm_${zoom}_${wrappedX}_${y}"
+        val prefix = if (layerStyle == MapLayerStyle.SATELLITE) "sat" else "osm"
+        val key = "${prefix}_${zoom}_${wrappedX}_${y}"
 
         memoryCache.get(key)?.let { return it }
 
         if (inFlightKeys.add(key)) {
             scope.launch {
                 try {
-                    val loaded = loadFromDisk(key) ?: downloadWithFallback(key, zoom, wrappedX, y)
+                    val loaded = loadFromDisk(key) ?: downloadWithFallback(key, zoom, wrappedX, y, layerStyle)
                     if (loaded != null) {
                         memoryCache.put(key, loaded)
                         _tileRevision.value = revisionCounter.incrementAndGet()
@@ -70,6 +69,10 @@ class DarkMapTileLoader(context: Context) {
             }
         }
         return null
+    }
+
+    fun getTileOrRequest(zoom: Int, x: Int, y: Int, darkStyle: Boolean): Bitmap? {
+        return getTileOrRequest(zoom, x, y, if (darkStyle) MapLayerStyle.DARK else MapLayerStyle.LIGHT)
     }
 
     private fun loadFromDisk(key: String): Bitmap? {
@@ -86,20 +89,23 @@ class DarkMapTileLoader(context: Context) {
         key: String,
         zoom: Int,
         x: Int,
-        y: Int
+        y: Int,
+        layerStyle: MapLayerStyle
     ): Bitmap? {
-        val hotSub = when ((x + y) and 1) {
-            0 -> "a"
-            else -> "b"
+        val candidates = if (layerStyle == MapLayerStyle.SATELLITE) {
+            listOf(
+                // Esri, Maxar, Earthstar Geographics — ArcGIS World Imagery (zero API key)
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$zoom/$y/$x",
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$y/$x"
+            )
+        } else {
+            val hotSub = if (((x + y) and 1) == 0) "a" else "b"
+            listOf(
+                "https://tile.openstreetmap.org/$zoom/$x/$y.png",
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$y/$x",
+                "https://$hotSub.tile.openstreetmap.fr/hot/$zoom/$x/$y.png"
+            )
         }
-        val candidates = listOf(
-            // Primary: OpenStreetMap Standard (crisp Vietnamese street & POI labels, zero API key)
-            "https://tile.openstreetmap.org/$zoom/$x/$y.png",
-            // Fallback 1: Esri ArcGIS World Street Map (global CDN, note {z}/{y}/{x} order, zero API key)
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$y/$x",
-            // Fallback 2: Humanitarian OpenStreetMap mirror (zero API key)
-            "https://$hotSub.tile.openstreetmap.fr/hot/$zoom/$x/$y.png"
-        )
 
         for (urlStr in candidates) {
             val bmp = fetchTile(urlStr, key)
@@ -118,7 +124,7 @@ class DarkMapTileLoader(context: Context) {
                 instanceFollowRedirects = true
                 setRequestProperty(
                     "User-Agent",
-                    "BandNav11/1.3 (Android; com.aistudio.bandnav.mxbvkp)"
+                    "BandNav11/1.4 (Android; com.aistudio.bandnav.mxbvkp)"
                 )
                 setRequestProperty("Accept", "image/png,image/jpeg,image/*")
             }

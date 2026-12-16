@@ -145,7 +145,9 @@ fun BandNavApp(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            val darkBars = isDarkTheme || isFullScreenMap
+            val mapUsesDarkBars = uiState.inAppNavigation.isNavigating ||
+                uiState.inAppNavigation.mapLayerStyle != com.example.map.MapLayerStyle.LIGHT
+            val darkBars = if (isFullScreenMap) mapUsesDarkBars else isDarkTheme
             insetsController.isAppearanceLightStatusBars = !darkBars
             insetsController.isAppearanceLightNavigationBars = !darkBars
         }
@@ -402,9 +404,15 @@ fun BandNavApp(
                                             }
                                         }
                                     },
+                                    onSelectPreviewRoute = viewModel::selectPreviewRoute,
+                                    onConfirmStartNavigation = {
+                                        viewModel.confirmStartNavigation()
+                                    },
+                                    onCancelRoutePreview = viewModel::cancelRoutePreview,
+                                    onSetTargetOutput = viewModel::setTargetOutput,
                                     onStopNavigation = viewModel::stopInAppNavigation,
                                     onToggleVoiceMute = viewModel::toggleMapVoiceMuted,
-                                    onToggleMapDarkMode = viewModel::toggleMapDarkMode,
+                                    onCycleMapLayer = viewModel::cycleMapLayerStyle,
                                     onRequestLocationPermission = ::requestLocationPermission
                                 )
                             }

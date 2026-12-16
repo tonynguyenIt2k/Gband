@@ -96,11 +96,21 @@ object XiaomiVelaProto {
     fun buildAckFrame(seq: Int): ByteArray = buildL1Frame(FRAME_ACK, seq, ByteArray(0))
 
     /**
-     * Vela-v5 SessionConfig frame (type=0x02): negotiates MTU & window parameters on SPP open.
-     * Verified against real Xiaomi Smart Band 11 (replied immediately with type=2, seq=0, 22B TLV).
+     * Exact Vela-v5 22-byte TLV SessionConfig Request (type=0x02, seq=0, len=22, CRC16-ARC=0x4D1D):
+     * - subcmd = 0x01 (Request)
+     * - TLV 0x01 (len 3): protocol version 1.0.1 (01 00 01)
+     * - TLV 0x02 (len 2): max_packet_size = 16384 (00 40 LE)
+     * - TLV 0x03 (len 2): tx_win = 8 (08 00 LE)
+     * - TLV 0x04 (len 2): send_timeout = 10000 ms (10 27 LE)
      */
-    fun buildSessionConfigFrame(seq: Int): ByteArray {
-        val body = byteArrayOf(0x01, 0x00, 0x04, 0x04)
+    fun buildSessionConfigFrame(seq: Int = 0): ByteArray {
+        val body = byteArrayOf(
+            0x01,                               // Subcommand: SessionConfig Request
+            0x01, 0x03, 0x00, 0x01, 0x00, 0x01, // Tag 1: Version 1.0.1
+            0x02, 0x02, 0x00, 0x00, 0x40,       // Tag 2: max_packet_size = 16384 (0x4000)
+            0x03, 0x02, 0x00, 0x08, 0x00,       // Tag 3: tx_win = 8
+            0x04, 0x02, 0x00, 0x10, 0x27        // Tag 4: send_timeout = 10000 ms (0x2710)
+        )
         return buildL1Frame(FRAME_SESSION_CONFIG, seq, body)
     }
 

@@ -106,13 +106,14 @@ class MiBandSppTransport(
             val input = connectedSocket.inputStream
             val authKeyBytes = hexToBytes(authKeyHex)
 
-            onLog("Vela SPP", "Đã kết nối $activeLabel — bắt đầu bắt tay Vela-v5 (0xA5A5)…", true)
+            onLog("Vela SPP", "Đã kết nối $activeLabel — gửi SessionConfig TLV (22B)…", true)
             onStatus("Đang khởi tạo phiên Vela-v5…", 0.16f)
 
             // -----------------------------------------------------------------
-            // Step 1: Send Vela-v5 SessionConfig (seq=0) & ACK watch response
+            // Step 1: Send exact 22-byte TLV SessionConfig Request (seq=0)
+            // Note: SessionConfig is Request (0x01) -> Response (0x02); do NOT send L1 ACK to it.
             // -----------------------------------------------------------------
-            val sessionCfgFrame = XiaomiVelaProto.buildSessionConfigFrame(txSeq++)
+            val sessionCfgFrame = XiaomiVelaProto.buildSessionConfigFrame(seq = 0)
             out.write(sessionCfgFrame)
             out.flush()
 
@@ -124,59 +125,67 @@ class MiBandSppTransport(
                     "SessionConfig OK: type=${cfgResp.type}, seq=${cfgResp.seq}, body=${XiaomiVelaProto.bytesToHexPreview(cfgResp.body)}",
                     true
                 )
-                if (cfgResp.type != XiaomiVelaProto.FRAME_ACK) {
-                    out.write(XiaomiVelaProto.buildAckFrame(cfgResp.seq))
-                    out.flush()
-                }
             }
 
             // -----------------------------------------------------------------
             // Step 2: Send WearPacket Auth Step 1 (PhoneNonce = field 30, type=1, id=26)
+            // Go-Back-N Data seq starts at 0 on Vela-v5 (auto-retry with seq=1 if band ignores seq=0)
             // -----------------------------------------------------------------
             onStatus("Đang xác thực AuthKey với đồng hồ…", 0.28f)
             val phoneNonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val authVerifyProto = XiaomiVelaProto.buildAuthAppVerifyPacket(phoneNonce)
-            val authVerifyFrame = XiaomiVelaProto.buildDataFrame(
-                seq = txSeq++,
-                channel = XiaomiVelaProto.CHANNEL_PB,
-                opcode = XiaomiVelaProto.OPCODE_PLAIN,
-                payload = authVerifyProto
-            )
-            out.write(authVerifyFrame)
-            out.flush()
 
             val rawAuthCapture = ByteArrayOutputStream()
             var deviceVerifyBody: ByteArray? = null
-            val authDeadline = System.currentTimeMillis() + 3_800L
-            while (System.currentTimeMillis() < authDeadline) {
-                val frame = XiaomiVelaProto.readNextFrame(
-                    input = input,
-                    timeoutMs = (authDeadline - System.currentTimeMillis()).coerceAtLeast(100L),
-                    rawCaptureOut = rawAuthCapture
-                ) ?: break
 
-                when (frame.type) {
-                    XiaomiVelaProto.FRAME_DATA -> {
-                        out.write(XiaomiVelaProto.buildAckFrame(frame.seq))
-                        out.flush()
-                        if (frame.body.size > 2) {
-                            deviceVerifyBody = frame.body.copyOfRange(2, frame.body.size)
-                            break
+            for (initialDataSeq in listOf(0, 1)) {
+                val authVerifyFrame = XiaomiVelaProto.buildDataFrame(
+                    seq = initialDataSeq,
+                    channel = XiaomiVelaProto.CHANNEL_PB,
+                    opcode = XiaomiVelaProto.OPCODE_PLAIN,
+                    payload = authVerifyProto
+                )
+                out.write(authVerifyFrame)
+                out.flush()
+                txSeq = initialDataSeq + 1
+
+                val attemptDeadline = System.currentTimeMillis() + 2_200L
+                while (System.currentTimeMillis() < attemptDeadline) {
+                    val frame = XiaomiVelaProto.readNextFrame(
+                        input = input,
+                        timeoutMs = (attemptDeadline - System.currentTimeMillis()).coerceAtLeast(100L),
+                        rawCaptureOut = rawAuthCapture
+                    ) ?: break
+
+                    onLog(
+                        "Vela SPP",
+                        "Nhận khung: type=${frame.type}, seq=${frame.seq}, len=${frame.body.size}, body=${XiaomiVelaProto.bytesToHexPreview(frame.body)}",
+                        true
+                    )
+
+                    when (frame.type) {
+                        XiaomiVelaProto.FRAME_DATA -> {
+                            out.write(XiaomiVelaProto.buildAckFrame(frame.seq))
+                            out.flush()
+                            if (frame.body.size > 2) {
+                                deviceVerifyBody = frame.body.copyOfRange(2, frame.body.size)
+                                break
+                            }
+                        }
+                        XiaomiVelaProto.FRAME_ACK -> {
+                            // Band ACKed our Data frame; wait slightly longer for WatchNonce Data frame
+                        }
+                        XiaomiVelaProto.FRAME_SESSION_CONFIG -> {
+                            // Duplicate SessionConfig from band; continue waiting
                         }
                     }
-                    XiaomiVelaProto.FRAME_SESSION_CONFIG -> {
-                        out.write(XiaomiVelaProto.buildAckFrame(frame.seq))
-                        out.flush()
-                    }
-                    XiaomiVelaProto.FRAME_ACK -> {
-                        onLog("Vela SPP", "Đồng hồ đã ACK gói Auth Step 1 (seq=${frame.seq})", true)
-                    }
                 }
+                if (deviceVerifyBody != null) break
             }
 
             if (deviceVerifyBody == null) {
                 val rawHex = XiaomiVelaProto.bytesToHexPreview(rawAuthCapture.toByteArray())
-                val msg = "SessionConfig đã thông, nhưng đồng hồ chưa trả WatchNonce (phản hồi Auth: $rawHex). Hãy thử vuốt tắt Mi Fitness trong đa nhiệm rồi bấm Cài lên đồng hồ lại."
+                val msg = "SessionConfig TLV đã thông, nhưng đồng hồ chưa trả WatchNonce (phản hồi Auth: $rawHex). Hãy thử vuốt tắt Mi Fitness trong đa nhiệm rồi bấm Cài lên đồng hồ lại."
                 onLog("Vela SPP", msg, false)
                 return@withContext SppUploadResult.Failed(msg)
             }

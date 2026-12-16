@@ -36,8 +36,11 @@ import com.example.map.GeoPoint
 import com.example.map.InAppNavigationState
 import com.example.map.InAppRoutingEngine
 import com.example.map.LiveLocationTracker
+import com.example.map.MapLayerStyle
+import com.example.map.NavTargetOutput
 import com.example.map.PlaceSearchResult
 import com.example.map.TrackedLocation
+import com.example.map.VietnameseVoiceGuide
 import com.example.model.TravelMode
 import java.util.Calendar
 import kotlin.math.roundToInt
@@ -52,6 +55,7 @@ class BandNavRepository(private val appContext: Context) {
     val preferencesRepository = PreferencesRepository(appContext)
     val mirrorNotifier = BandMirrorNotifier(appContext)
     val locationTracker = LiveLocationTracker(appContext)
+    private val voiceGuide = VietnameseVoiceGuide(appContext)
 
     val preferences: StateFlow<BandNavPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -160,6 +164,7 @@ class BandNavRepository(private val appContext: Context) {
                 remainingDist
             }
 
+            val stepAdvanced = stepIdx != currentState.currentStepIndex
             _inAppNavigation.value = _inAppNavigation.value.copy(
                 currentStepIndex = stepIdx,
                 distanceToNextTurnMeters = turnDistDisplay,
@@ -168,14 +173,24 @@ class BandNavRepository(private val appContext: Context) {
                 etaClockText = etaClock
             )
 
-            publishInAppStepToBand(
-                maneuver = updatedStep.maneuver,
-                distanceMeters = turnDistDisplay,
-                instruction = updatedStep.instructionVi,
-                roadName = updatedStep.roadName,
-                remainingDistanceMeters = remainingDist,
-                remainingSeconds = remainingSec
-            )
+            if (stepAdvanced || turnDistDisplay in 45..65 || turnDistDisplay in 190..215) {
+                voiceGuide.speakTurn(
+                    distanceMeters = turnDistDisplay,
+                    instructionVi = updatedStep.instructionVi,
+                    muted = _inAppNavigation.value.voiceMuted
+                )
+            }
+
+            if (_inAppNavigation.value.targetOutput == NavTargetOutput.WATCH_AND_PHONE) {
+                publishInAppStepToBand(
+                    maneuver = updatedStep.maneuver,
+                    distanceMeters = turnDistDisplay,
+                    instruction = updatedStep.instructionVi,
+                    roadName = updatedStep.roadName,
+                    remainingDistanceMeters = remainingDist,
+                    remainingSeconds = remainingSec
+                )
+            }
         }
     }
 
@@ -204,51 +219,48 @@ class BandNavRepository(private val appContext: Context) {
         )
     }
 
-    suspend fun startInAppNavigationTo(
+    /**
+     * Loads up to 3 alternative routes and opens the G Navigation-style Route Preview sheet
+     * (Screenshot 03:39) so the user can inspect routes, switch vehicle mode, or choose Phone vs Watch.
+     */
+    suspend fun previewRoutesTo(
         place: PlaceSearchResult,
         travelMode: TravelMode
     ): Boolean {
         startLocationTrackingIfPermitted()
         val origin = _inAppNavigation.value.currentLocation?.point ?: GeoPoint.DEFAULT_VIETNAM
         _inAppNavigation.value = _inAppNavigation.value.copy(
+            isNavigating = false,
             isCalculatingRoute = true,
             routeError = null,
+            previewPlace = place,
             searchResults = emptyList()
         )
-        val result = InAppRoutingEngine.computeRoute(
+        val result = InAppRoutingEngine.computeAlternativeRoutes(
             origin = origin,
             destination = place.point,
             destinationName = place.shortName,
+            destinationSubtitle = place.addressDetail,
             travelMode = travelMode
         )
         return result.fold(
-            onSuccess = { route ->
-                val firstStep = route.steps.first()
-                val firstDist = firstStep.distanceMeters
-                val etaClock = computeEtaClock(route.totalDurationSeconds)
+            onSuccess = { routes ->
+                val primary = routes.first()
+                val modeEtas = InAppRoutingEngine.estimateModeDurations(primary, travelMode)
+                val etaClock = computeEtaClock(primary.totalDurationSeconds)
                 _inAppNavigation.value = _inAppNavigation.value.copy(
-                    isNavigating = true,
                     isCalculatingRoute = false,
                     routeError = null,
-                    route = route,
-                    currentStepIndex = 0,
-                    distanceToNextTurnMeters = firstDist,
-                    remainingDistanceMeters = route.totalDistanceMeters,
-                    remainingDurationSeconds = route.totalDurationSeconds,
+                    previewPlace = place,
+                    previewRoutes = routes,
+                    selectedRouteIndex = 0,
+                    modeDurationsSec = modeEtas,
+                    route = primary,
                     etaClockText = etaClock
-                )
-                publishInAppStepToBand(
-                    maneuver = firstStep.maneuver,
-                    distanceMeters = firstDist,
-                    instruction = firstStep.instructionVi,
-                    roadName = firstStep.roadName,
-                    remainingDistanceMeters = route.totalDistanceMeters,
-                    remainingSeconds = route.totalDurationSeconds,
-                    forceDispatch = true
                 )
                 appendLog(
                     "BandNav Map",
-                    "Bắt đầu chỉ đường đến ${route.destinationName} (${InAppRoutingEngine.formatDistanceVi(route.totalDistanceMeters)})",
+                    "Tìm thấy ${routes.size} tuyến đến ${place.shortName} (${InAppRoutingEngine.formatDistanceVi(primary.totalDistanceMeters)})",
                     true
                 )
                 true
@@ -265,9 +277,79 @@ class BandNavRepository(private val appContext: Context) {
         )
     }
 
+    fun selectPreviewRoute(index: Int) {
+        val current = _inAppNavigation.value
+        val chosen = current.previewRoutes.getOrNull(index) ?: return
+        _inAppNavigation.value = current.copy(
+            selectedRouteIndex = index,
+            route = chosen,
+            etaClockText = computeEtaClock(chosen.totalDurationSeconds)
+        )
+    }
+
+    fun confirmStartNavigation(): Boolean {
+        val current = _inAppNavigation.value
+        val route = current.activePreviewRoute ?: current.route ?: return false
+        val firstStep = route.steps.firstOrNull() ?: return false
+        val firstDist = firstStep.distanceMeters
+        val etaClock = computeEtaClock(route.totalDurationSeconds)
+        _inAppNavigation.value = current.copy(
+            isNavigating = true,
+            route = route,
+            currentStepIndex = 0,
+            distanceToNextTurnMeters = firstDist,
+            remainingDistanceMeters = route.totalDistanceMeters,
+            remainingDurationSeconds = route.totalDurationSeconds,
+            etaClockText = etaClock,
+            routeError = null
+        )
+        voiceGuide.speakTurn(firstDist, firstStep.instructionVi, current.voiceMuted)
+        if (current.targetOutput == NavTargetOutput.WATCH_AND_PHONE) {
+            publishInAppStepToBand(
+                maneuver = firstStep.maneuver,
+                distanceMeters = firstDist,
+                instruction = firstStep.instructionVi,
+                roadName = firstStep.roadName,
+                remainingDistanceMeters = route.totalDistanceMeters,
+                remainingSeconds = route.totalDurationSeconds,
+                forceDispatch = true
+            )
+        }
+        appendLog(
+            "BandNav Map",
+            "Bắt đầu dẫn đường (${current.targetOutput.labelVi}) đến ${route.destinationName}",
+            true
+        )
+        return true
+    }
+
+    fun cancelRoutePreview() {
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            previewPlace = null,
+            previewRoutes = emptyList(),
+            selectedRouteIndex = 0,
+            modeDurationsSec = emptyMap(),
+            route = null,
+            routeError = null,
+            isCalculatingRoute = false
+        )
+    }
+
+    suspend fun startInAppNavigationTo(
+        place: PlaceSearchResult,
+        travelMode: TravelMode
+    ): Boolean {
+        return previewRoutesTo(place, travelMode)
+    }
+
     fun stopInAppNavigation() {
+        voiceGuide.stopSpeaking()
         _inAppNavigation.value = _inAppNavigation.value.copy(
             isNavigating = false,
+            previewPlace = null,
+            previewRoutes = emptyList(),
+            selectedRouteIndex = 0,
+            modeDurationsSec = emptyMap(),
             route = null,
             currentStepIndex = 0,
             distanceToNextTurnMeters = 0,
@@ -283,15 +365,22 @@ class BandNavRepository(private val appContext: Context) {
     }
 
     fun toggleMapVoiceMuted() {
-        _inAppNavigation.value = _inAppNavigation.value.copy(
-            voiceMuted = !_inAppNavigation.value.voiceMuted
-        )
+        val nextMuted = !_inAppNavigation.value.voiceMuted
+        if (nextMuted) voiceGuide.stopSpeaking()
+        _inAppNavigation.value = _inAppNavigation.value.copy(voiceMuted = nextMuted)
     }
 
-    fun toggleMapDarkMode() {
-        _inAppNavigation.value = _inAppNavigation.value.copy(
-            mapDarkMode = !_inAppNavigation.value.mapDarkMode
-        )
+    fun cycleMapLayerStyle() {
+        val nextLayer = when (_inAppNavigation.value.mapLayerStyle) {
+            MapLayerStyle.LIGHT -> MapLayerStyle.DARK
+            MapLayerStyle.DARK -> MapLayerStyle.SATELLITE
+            MapLayerStyle.SATELLITE -> MapLayerStyle.LIGHT
+        }
+        _inAppNavigation.value = _inAppNavigation.value.copy(mapLayerStyle = nextLayer)
+    }
+
+    fun setTargetOutput(target: NavTargetOutput) {
+        _inAppNavigation.value = _inAppNavigation.value.copy(targetOutput = target)
     }
 
     private fun computeEtaClock(remainingSeconds: Int): String {

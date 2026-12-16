@@ -1,6 +1,18 @@
 package com.example.map
 
 import com.example.model.ManeuverType
+import com.example.model.TravelMode
+
+enum class MapLayerStyle(val labelVi: String) {
+    LIGHT("Bản đồ sáng"),
+    DARK("Bản đồ tối"),
+    SATELLITE("Ảnh vệ tinh")
+}
+
+enum class NavTargetOutput(val labelVi: String) {
+    PHONE_ONLY("Điện thoại"),
+    WATCH_AND_PHONE("Đồng hồ")
+}
 
 data class GeoPoint(
     val lat: Double,
@@ -31,6 +43,9 @@ data class RouteManeuverStep(
 
 data class ActiveMapRoute(
     val destinationName: String,
+    val destinationSubtitle: String = "",
+    val viaRoad: String = "",
+    val isFastest: Boolean = false,
     val origin: GeoPoint,
     val destination: GeoPoint,
     val polyline: List<GeoPoint>,
@@ -53,6 +68,12 @@ data class InAppNavigationState(
     val isCalculatingRoute: Boolean = false,
     val routeError: String? = null,
     val route: ActiveMapRoute? = null,
+    // Route preview state (G Navigation Screenshot 03:39: preview alternatives before tapping "Bắt đầu")
+    val previewPlace: PlaceSearchResult? = null,
+    val previewRoutes: List<ActiveMapRoute> = emptyList(),
+    val selectedRouteIndex: Int = 0,
+    val modeDurationsSec: Map<TravelMode, Int> = emptyMap(),
+    val targetOutput: NavTargetOutput = NavTargetOutput.WATCH_AND_PHONE,
     val currentStepIndex: Int = 0,
     val distanceToNextTurnMeters: Int = 0,
     val remainingDistanceMeters: Int = 0,
@@ -62,10 +83,19 @@ data class InAppNavigationState(
     val currentAddressText: String = "",
     val speedLimitKmh: Int = 50,
     val voiceMuted: Boolean = false,
-    val mapDarkMode: Boolean = true,
+    val mapLayerStyle: MapLayerStyle = MapLayerStyle.LIGHT,
     val searchResults: List<PlaceSearchResult> = emptyList(),
     val isSearchingPlaces: Boolean = false
 ) {
+    val mapDarkMode: Boolean
+        get() = mapLayerStyle == MapLayerStyle.DARK
+
+    val activePreviewRoute: ActiveMapRoute?
+        get() = previewRoutes.getOrNull(selectedRouteIndex) ?: previewRoutes.firstOrNull()
+
+    val isPreviewingRoute: Boolean
+        get() = !isNavigating && previewPlace != null
+
     val currentStep: RouteManeuverStep?
         get() = route?.steps?.getOrNull(currentStepIndex)
 

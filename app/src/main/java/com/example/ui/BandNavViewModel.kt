@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 import com.example.map.InAppNavigationState
+import com.example.map.NavTargetOutput
 import com.example.map.PlaceSearchResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -244,9 +245,21 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     fun startInAppNavigation(place: PlaceSearchResult, onResult: (Boolean) -> Unit = {}) {
         _destinationInput.value = place.shortName
         viewModelScope.launch {
-            val ok = repo.startInAppNavigationTo(place, _travelMode.value)
+            val ok = repo.previewRoutesTo(place, _travelMode.value)
             onResult(ok)
         }
+    }
+
+    fun selectPreviewRoute(index: Int) {
+        repo.selectPreviewRoute(index)
+    }
+
+    fun confirmStartNavigation(): Boolean {
+        return repo.confirmStartNavigation()
+    }
+
+    fun cancelRoutePreview() {
+        repo.cancelRoutePreview()
     }
 
     fun stopInAppNavigation() {
@@ -257,12 +270,22 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.toggleMapVoiceMuted()
     }
 
-    fun toggleMapDarkMode() {
-        repo.toggleMapDarkMode()
+    fun cycleMapLayerStyle() {
+        repo.cycleMapLayerStyle()
+    }
+
+    fun setTargetOutput(target: NavTargetOutput) {
+        repo.setTargetOutput(target)
     }
 
     fun selectTravelMode(mode: TravelMode) {
         _travelMode.value = mode
+        val previewPlace = repo.inAppNavigation.value.previewPlace
+        if (previewPlace != null && !repo.inAppNavigation.value.isNavigating) {
+            viewModelScope.launch {
+                repo.previewRoutesTo(previewPlace, mode)
+            }
+        }
     }
 
     fun startGoogleMaps(destinationOverride: String? = null): Boolean {

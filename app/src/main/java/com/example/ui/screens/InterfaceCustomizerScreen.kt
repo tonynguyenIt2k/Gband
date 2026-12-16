@@ -106,6 +106,7 @@ fun InterfaceCustomizerScreen(
     val config = uiState.preferences.interfaceConfig
     val deviceName = when (val conn = uiState.connectionState) {
         is BleConnectionState.Connected -> conn.deviceName
+        is BleConnectionState.CompanionBridge -> conn.deviceName
         is BleConnectionState.Connecting -> conn.deviceName
         BleConnectionState.Disconnected -> uiState.preferences.lastDeviceName ?: "Xiaomi Smart Band 11"
     }

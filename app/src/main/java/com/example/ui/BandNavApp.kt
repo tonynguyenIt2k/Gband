@@ -313,6 +313,12 @@ fun BandNavApp(
                                     },
                                     onToggleXiaomiFilter = viewModel::setXiaomiFilterOnly,
                                     onConnectDevice = viewModel::connectToDevice,
+                                    onConnectViaMiFitnessBridge = { name, addr ->
+                                        viewModel.connectViaMiFitnessBridge(name, addr)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã liên kết $name qua Cầu nối Mi Fitness")
+                                        }
+                                    },
                                     onDisconnectDevice = viewModel::disconnectDevice,
                                     onVibrateTest = {
                                         viewModel.vibrateBandTest()

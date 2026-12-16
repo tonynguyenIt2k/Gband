@@ -57,7 +57,7 @@ class MiBandBleManager(
         val CHAR_XIAOMI_OTA_DATA: UUID = UUID.fromString("00001532-0000-3512-2118-0009af100700")
 
         private const val SCAN_TIMEOUT_MS = 15_000L
-        private const val CONNECT_TIMEOUT_MS = 10_000L
+        private const val CONNECT_TIMEOUT_MS = 7_000L
         private const val RSSI_POLL_INTERVAL_MS = 6_000L
     }
 
@@ -293,17 +293,18 @@ class MiBandBleManager(
 
     private fun isLikelyXiaomiBand(name: String, serviceUuids: List<UUID>): Boolean {
         val lower = name.lowercase(Locale.ROOT)
-        // Exclude speakers, headphones, and TVs that share the Xiaomi brand name
-        val audioExclusions = listOf(
+        // Exclude non-Xiaomi wearables, speakers, headphones, and TVs
+        val exclusions = listOf(
+            "huawei", "honor", "galaxy", "garmin", "fitbit", "apple", "oppo", "coros",
             "sound", "speaker", "buds", "airdots", "earbuds",
             "headphone", "headset", "tv", "soundbar", "boom"
         )
-        if (audioExclusions.any { lower.contains(it) }) return false
+        if (exclusions.any { lower.contains(it) }) return false
 
         val bandHints = listOf(
-            "smart band", "mi band", "mi smart band", "miband",
-            "band 11", "band 10", "band 9", "band 8", "band 7",
-            "redmi band", "xiaomi watch", "redmi watch", "amazfit"
+            "xiaomi smart band", "mi smart band", "mi band", "miband",
+            "redmi band", "xiaomi watch", "redmi watch", "amazfit",
+            "smart band 11", "smart band 10", "smart band 9", "smart band 8"
         )
         if (bandHints.any { lower.contains(it) }) return true
         if (serviceUuids.any { it == SERVICE_XIAOMI_FEE0 || it == SERVICE_XIAOMI_FE95 }) return true
@@ -365,22 +366,23 @@ class MiBandBleManager(
 
         try {
             val remoteDevice = adapter.getRemoteDevice(address)
-            activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                remoteDevice.connectGatt(
-                    context,
-                    useAutoConnect,
-                    gattCallback,
-                    BluetoothDevice.TRANSPORT_LE,
-                    BluetoothDevice.PHY_LE_1M_MASK
-                )
-            } else {
-                remoteDevice.connectGatt(
-                    context,
-                    useAutoConnect,
-                    gattCallback,
-                    BluetoothDevice.TRANSPORT_LE
-                )
+            val deviceType = try {
+                remoteDevice.type
+            } catch (_: SecurityException) {
+                BluetoothDevice.DEVICE_TYPE_UNKNOWN
             }
+            val transport = if (!useAutoConnect && deviceType != BluetoothDevice.DEVICE_TYPE_LE) {
+                BluetoothDevice.TRANSPORT_AUTO
+            } else {
+                BluetoothDevice.TRANSPORT_LE
+            }
+
+            activeGatt = remoteDevice.connectGatt(
+                context,
+                useAutoConnect,
+                gattCallback,
+                transport
+            )
 
             if (activeGatt == null) {
                 handleConnectFailure(address, displayName, statusCode = -1, timedOut = false)
@@ -400,6 +402,32 @@ class MiBandBleManager(
             _lastConnectionError.value = msg
             onLog("BLE", msg, false)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun activateCompanionBridge(address: String, displayName: String): Boolean {
+        stopScan()
+        disconnectInternal(logEvent = false)
+        val adapter = bluetoothAdapter
+        val isBonded = try {
+            hasConnectPermission() && adapter?.bondedDevices?.any { it.address.equals(address, ignoreCase = true) } == true
+        } catch (_: SecurityException) {
+            false
+        }
+        _lastConnectionError.value = null
+        connectedDeviceName = displayName
+        connectedDeviceAddress = address
+        _connectionState.value = BleConnectionState.CompanionBridge(
+            deviceName = displayName,
+            address = address,
+            isBonded = isBonded
+        )
+        onLog(
+            "Mi Fitness Bridge",
+            "Đã liên kết $displayName ($address) qua Cầu nối Mi Fitness — sẵn sàng đồng bộ Google Maps",
+            true
+        )
+        return true
     }
 
     @SuppressLint("MissingPermission")
@@ -436,15 +464,15 @@ class MiBandBleManager(
                 )
             }
             pendingConnectRunnable = retryRunnable
-            mainHandler.postDelayed(retryRunnable, 300L)
+            mainHandler.postDelayed(retryRunnable, 250L)
             return
         }
 
         _connectionState.value = BleConnectionState.Disconnected
         val errorMsg = if (timedOut) {
-            "Hết thời gian kết nối BLE với $displayName. Mi Fitness có thể đang giữ kết nối độc quyền — hãy vuốt tắt Mi Fitness rồi thử lại, hoặc bấm Tiếp tục để dùng Cầu nối Mi Fitness."
+            "Mi Band 11 đang được Mi Fitness giữ kênh BLE mã hóa (HyperOS không cho ứng dụng thứ 3 mở GATT song song). Hãy nhấn \"Dùng Cầu nối Mi Fitness\" bên dưới để đồng bộ Google Maps ngay lập tức!"
         } else {
-            "Không thể kết nối GATT tới $displayName (mã lỗi $statusCode). Hãy vuốt tắt Mi Fitness, đưa Mi Band 11 sát điện thoại rồi thử lại."
+            "GATT trực tiếp bị từ chối (mã $statusCode) do Mi Fitness đang giữ kết nối. Nhấn \"Dùng Cầu nối Mi Fitness\" bên dưới để đồng bộ chỉ đường sang $displayName."
         }
         _lastConnectionError.value = errorMsg
         onLog("BLE", errorMsg, false)

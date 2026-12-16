@@ -149,6 +149,12 @@ sealed interface BleConnectionState {
         val hasImmediateAlert: Boolean = false,
         val firmwareVersion: String? = null
     ) : BleConnectionState
+
+    data class CompanionBridge(
+        val deviceName: String,
+        val address: String,
+        val isBonded: Boolean = true
+    ) : BleConnectionState
 }
 
 data class SyncLogEntry(

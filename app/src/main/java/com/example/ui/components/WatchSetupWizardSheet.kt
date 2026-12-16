@@ -84,6 +84,7 @@ fun WatchSetupWizardContent(
     onToggleScan: () -> Unit,
     onToggleXiaomiFilter: (Boolean) -> Unit,
     onConnectDevice: (BleDeviceItem) -> Unit,
+    onConnectViaMiFitnessBridge: (String, String) -> Unit,
     onSelectScreenProfile: (BandScreenProfile) -> Unit,
     onInstallRpkToBand: (String) -> Unit,
     onExportRpkFile: () -> Unit,
@@ -97,7 +98,8 @@ fun WatchSetupWizardContent(
         readiness.bluetoothEnabled &&
         readiness.notificationListenerGranted &&
         readiness.postNotificationGranted
-    val step2Done = uiState.connectionState is BleConnectionState.Connected
+    val step2Done = uiState.connectionState is BleConnectionState.Connected ||
+        uiState.connectionState is BleConnectionState.CompanionBridge
     val step3Done = uiState.rpkInstallState is RpkInstallState.Completed
 
     var currentStep by remember {
@@ -225,6 +227,18 @@ fun WatchSetupWizardContent(
             1 -> {
                 // STEP 2: Scan & Connect Xiaomi Smart Band 11
                 val conn = uiState.connectionState
+                val devices = (uiState.bondedDevices + uiState.scannedDevices)
+                    .distinctBy { it.address }
+                    .let { list -> if (uiState.preferences.xiaomiFilterOnly) list.filter { it.isXiaomiLikely } else list }
+                val primaryBand = devices.firstOrNull { it.isXiaomiLikely }
+                    ?: uiState.bondedDevices.firstOrNull { it.isXiaomiLikely }
+                val fallbackBandName = primaryBand?.name
+                    ?: uiState.preferences.lastDeviceName
+                    ?: "Xiaomi Smart Band 11"
+                val fallbackBandAddr = primaryBand?.address
+                    ?: uiState.preferences.lastDeviceAddress
+                    ?: "Mi Fitness"
+
                 when (conn) {
                     is BleConnectionState.Connected -> {
                         Surface(
@@ -242,13 +256,43 @@ fun WatchSetupWizardContent(
                                 Icon(Icons.Rounded.BluetoothConnected, contentDescription = null, tint = BadgeGreen)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Đã kết nối: ${conn.deviceName}",
+                                        text = "Đã kết nối BLE: ${conn.deviceName}",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = "${conn.address} • ${conn.servicesCount} dịch vụ GATT",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    is BleConnectionState.CompanionBridge -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = BadgeGreen.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, BadgeGreen)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = BadgeGreen)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Đã liên kết: ${conn.deviceName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Chế độ Cầu nối Mi Fitness • Sẵn sàng đồng bộ Google Maps",
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -301,7 +345,7 @@ fun WatchSetupWizardContent(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.Top,
@@ -319,12 +363,30 @@ fun WatchSetupWizardContent(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    FilledTonalButton(
-                                        onClick = onOpenMiFitness,
-                                        modifier = Modifier.height(48.dp),
+                                    Button(
+                                        onClick = {
+                                            onConnectViaMiFitnessBridge(fallbackBandName, fallbackBandAddr)
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("wizard_use_mi_fitness_bridge_button"),
                                         shape = RoundedCornerShape(50)
                                     ) {
-                                        Text("Mở Mi Fitness kiểm tra")
+                                        Text(
+                                            text = "Dùng Cầu nối Mi Fitness (Khuyên dùng)",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onOpenMiFitness,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text("Mở Mi Fitness bật thông báo BandNav 11")
                                     }
                                 }
                             }
@@ -367,13 +429,9 @@ fun WatchSetupWizardContent(
                     )
                 }
 
-                val devices = (uiState.bondedDevices + uiState.scannedDevices)
-                    .distinctBy { it.address }
-                    .let { list -> if (uiState.preferences.xiaomiFilterOnly) list.filter { it.isXiaomiLikely } else list }
-
                 if (devices.isEmpty()) {
                     Text(
-                        text = "Đưa Mi Band 11 lại gần điện thoại và nhấn Quét. Nếu vòng đã ghép với Mi Fitness, bạn vẫn có thể chuyển thẳng sang Bước 3.",
+                        text = "Đưa Mi Band 11 lại gần điện thoại và nhấn Quét. Nếu vòng đã ghép với Mi Fitness, bạn có thể nhấn liên kết Cầu nối Mi Fitness ngay.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -381,7 +439,8 @@ fun WatchSetupWizardContent(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         devices.take(5).forEach { device ->
                             val isConnectingThis = conn is BleConnectionState.Connecting && conn.address == device.address
-                            val isConnectedThis = conn is BleConnectionState.Connected && conn.address == device.address
+                            val isConnectedThis = (conn is BleConnectionState.Connected && conn.address == device.address) ||
+                                (conn is BleConnectionState.CompanionBridge && conn.address == device.address)
                             Surface(
                                 onClick = { if (!isConnectingThis) onConnectDevice(device) },
                                 shape = RoundedCornerShape(16.dp),

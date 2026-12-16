@@ -93,6 +93,7 @@ fun WatchDashboardScreen(
     onToggleScan: () -> Unit,
     onToggleXiaomiFilter: (Boolean) -> Unit,
     onConnectDevice: (BleDeviceItem) -> Unit,
+    onConnectViaMiFitnessBridge: (String, String) -> Unit,
     onDisconnectDevice: () -> Unit,
     onVibrateTest: () -> Unit,
     onSendTestStep: () -> Unit,
@@ -115,10 +116,13 @@ fun WatchDashboardScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
 
     val connected = uiState.connectionState as? BleConnectionState.Connected
+    val companionBridge = uiState.connectionState as? BleConnectionState.CompanionBridge
     val connecting = uiState.connectionState as? BleConnectionState.Connecting
+    val isActiveLink = connected != null || companionBridge != null
 
     val displayDeviceName = when {
         connected != null -> connected.deviceName
+        companionBridge != null -> companionBridge.deviceName
         connecting != null -> connecting.deviceName
         !uiState.preferences.lastDeviceName.isNullOrBlank() -> uiState.preferences.lastDeviceName
         else -> "Xiaomi Smart Band 11"
@@ -126,6 +130,7 @@ fun WatchDashboardScreen(
 
     val statusText = when (uiState.connectionState) {
         is BleConnectionState.Connected -> stringResource(R.string.status_connected)
+        is BleConnectionState.CompanionBridge -> "Cầu nối Mi Fitness • Đang hoạt động"
         is BleConnectionState.Connecting -> stringResource(R.string.status_connecting)
         BleConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
     }
@@ -230,7 +235,7 @@ fun WatchDashboardScreen(
                             Text(
                                 text = statusText,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (connected != null) {
+                                color = if (isActiveLink) {
                                     BadgeGreen
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -292,7 +297,7 @@ fun WatchDashboardScreen(
                                     onSendTestStep()
                                 }
                             )
-                            if (connected != null || connecting != null) {
+                            if (isActiveLink || connecting != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_disconnect)) },
                                     leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null) },
@@ -490,6 +495,7 @@ fun WatchDashboardScreen(
                     val signalValue = when {
                         connected?.rssi != null -> "${connected.rssi} dBm"
                         connected != null -> "${connected.servicesCount} GATT"
+                        companionBridge != null -> "Mi Fitness"
                         else -> "${uiState.syncLogs.size} gói"
                     }
                     WatchBentoStatCard(
@@ -504,7 +510,11 @@ fun WatchDashboardScreen(
                     )
 
                     val firmwareValue = connected?.firmwareVersion?.takeIf { it.isNotBlank() }
-                        ?: if (connected != null) "${connected.servicesCount} dịch vụ" else "Chưa đọc"
+                        ?: when {
+                            connected != null -> "${connected.servicesCount} dịch vụ"
+                            companionBridge != null -> "HyperOS"
+                            else -> "Chưa đọc"
+                        }
                     WatchBentoStatCard(
                         icon = Icons.Rounded.Settings,
                         badgeColor = BadgeGray,
@@ -599,6 +609,7 @@ fun WatchDashboardScreen(
                 onToggleScan = onToggleScan,
                 onToggleXiaomiFilter = onToggleXiaomiFilter,
                 onConnectDevice = onConnectDevice,
+                onConnectViaMiFitnessBridge = onConnectViaMiFitnessBridge,
                 onSelectScreenProfile = onSelectScreenProfile,
                 onInstallRpkToBand = onInstallRpkToBand,
                 onExportRpkFile = onExportRpkFile,

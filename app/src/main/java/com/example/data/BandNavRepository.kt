@@ -268,6 +268,20 @@ class BandNavRepository(private val appContext: Context) {
         }
     }
 
+    fun connectViaMiFitnessBridge(deviceName: String, address: String) {
+        val prefs = preferences.value
+        bleManager.activateCompanionBridge(address, deviceName)
+        scope.launch {
+            preferencesRepository.saveLastDevice(deviceName, address)
+            if (prefs.deliveryMode == DeliveryMode.BLE_DIRECT_ONLY) {
+                preferencesRepository.setDeliveryMode(DeliveryMode.AUTO_HYBRID)
+            }
+        }
+        if (prefs.foregroundBridgeEnabled) {
+            NavigationBridgeService.start(appContext, "Cầu nối Mi Fitness → $deviceName")
+        }
+    }
+
     fun disconnectDevice() {
         bleManager.disconnect()
         NavigationBridgeService.stop(appContext)

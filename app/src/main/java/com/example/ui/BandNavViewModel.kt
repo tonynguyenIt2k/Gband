@@ -245,6 +245,10 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.connectToDevice(device)
     }
 
+    fun connectViaMiFitnessBridge(deviceName: String, address: String) {
+        repo.connectViaMiFitnessBridge(deviceName, address)
+    }
+
     fun disconnectDevice() {
         repo.disconnectDevice()
     }

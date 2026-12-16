@@ -276,7 +276,8 @@ private fun BandConnectionPill(
     connectionState: BleConnectionState,
     onClick: () -> Unit
 ) {
-    val isConnected = connectionState is BleConnectionState.Connected
+    val isConnected = connectionState is BleConnectionState.Connected ||
+        connectionState is BleConnectionState.CompanionBridge
     val isConnecting = connectionState is BleConnectionState.Connecting
 
     Surface(
@@ -309,6 +310,7 @@ private fun BandConnectionPill(
             Text(
                 text = when (connectionState) {
                     is BleConnectionState.Connected -> connectionState.deviceName.take(14)
+                    is BleConnectionState.CompanionBridge -> connectionState.deviceName.take(14)
                     is BleConnectionState.Connecting -> stringResource(R.string.status_connecting)
                     BleConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
                 },

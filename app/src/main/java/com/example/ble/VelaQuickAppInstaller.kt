@@ -14,7 +14,11 @@ import javax.crypto.spec.SecretKeySpec
 
 sealed interface RpkInstallState {
     data object Idle : RpkInstallState
-    data class Authenticating(val stepLabel: String) : RpkInstallState
+    data class Authenticating(
+        val stepLabel: String,
+        val progress: Float = 0.15f
+    ) : RpkInstallState
+
     data class Transferring(
         val sentBytes: Int,
         val totalBytes: Int
@@ -35,8 +39,8 @@ data class BundledRpkInfo(
 
 /**
  * Handles loading the bundled Xiaomi Vela QuickApp (`bandnav11.rpk`), validating the user's
- * 32-hex-char Xiaomi AuthKey, running the BLE Auth + OTA/RPK chunk transfer over GATT when the
- * connected band exposes Xiaomi's BLE transfer channel, and exporting `.rpk` via zero-permission SAF.
+ * 32-hex-char Xiaomi AuthKey, running the BLE/SPP Auth + RPK transfer when the band responds,
+ * and exporting `.rpk` via zero-permission SAF.
  */
 class VelaQuickAppInstaller(
     private val context: Context,
@@ -122,7 +126,10 @@ class VelaQuickAppInstaller(
             return@withContext
         }
 
-        _installState.value = RpkInstallState.Authenticating("Đang kiểm tra kênh Xiaomi Vela (FE95) trên $resolvedName…")
+        _installState.value = RpkInstallState.Authenticating(
+            stepLabel = "Đang cố cài lên đồng hồ…",
+            progress = 0.12f
+        )
         onLog("Vela Auth", "Kiểm tra kênh FE95/SPP tới $resolvedName ($resolvedMac)", true)
 
         val channel = if (conn is BleConnectionState.Connected) {
@@ -132,40 +139,37 @@ class VelaQuickAppInstaller(
         }
 
         if (channel == null) {
-            // Probe Xiaomi Bluetooth Classic RFCOMM / SPP channel using MAC + AuthKey from wearablelog/*.zip
+            // Run Xiaomi Vela-v5 0xA5A5 SPP handshake + Mass Data RPK install using MAC & AuthKey from log
             val sppResult = sppTransport.tryInstallRpkOverSpp(
                 macAddress = resolvedMac,
                 authKeyHex = cleanedKey,
                 rpkBytes = rpkBytes,
-                onStatus = { label -> _installState.value = RpkInstallState.Authenticating(label) },
-                onProgress = { sent, total -> _installState.value = RpkInstallState.Transferring(sent, total) }
+                onStatus = { label, prog ->
+                    _installState.value = RpkInstallState.Authenticating(label, prog)
+                },
+                onProgress = { sent, total ->
+                    _installState.value = RpkInstallState.Transferring(sent, total)
+                }
             )
             when (sppResult) {
                 is MiBandSppTransport.SppUploadResult.Success -> {
                     _installState.value = RpkInstallState.Completed(
-                        "Đã gửi xong bandnav11.rpk (${sppResult.bytesSent} bytes) qua ${sppResult.transportLabel} lên $resolvedName!"
+                        "Đã cài xong BandNav 11 (${sppResult.bytesSent} bytes) qua ${sppResult.transportLabel} lên $resolvedName!"
                     )
                     return@withContext
                 }
                 is MiBandSppTransport.SppUploadResult.Failed -> {
-                    val gattSummary = if (conn is BleConnectionState.Connected) {
-                        bleManager.getDiscoveredGattSummary()
-                    } else {
-                        "chưa mở BLE GATT"
-                    }
-                    val detail = buildString {
-                        append("Đã có AuthKey & MAC ($resolvedMac) từ nhật ký Mi Fitness, nhưng $resolvedName không mở kênh nạp .rpk trực tiếp cho ứng dụng ngoài ")
-                        append("(BLE: $gattSummary • SPP: ${sppResult.diagnostic}). ")
-                        append("Nhấn \"Lưu file .rpk\" bên dưới rồi cài 1 chạm qua Notify for Xiaomi — gói bandnav11.rpk đã được biên dịch chuẩn cho Mi Band 11!")
-                    }
-                    _installState.value = RpkInstallState.NeedsCompanionFallback(detail)
-                    onLog("Vela RPK", "Cần cài .rpk qua Notify for Xiaomi ($gattSummary)", false)
+                    _installState.value = RpkInstallState.NeedsCompanionFallback(sppResult.diagnostic)
+                    onLog("Vela RPK", "Chưa cài trực tiếp được qua SPP — sẵn sàng xuất .rpk", false)
                     return@withContext
                 }
             }
         }
 
-        _installState.value = RpkInstallState.Authenticating("Đang xác thực AuthKey qua ${channel.protocolName}…")
+        _installState.value = RpkInstallState.Authenticating(
+            stepLabel = "Đang xác thực AuthKey qua ${channel.protocolName}…",
+            progress = 0.30f
+        )
 
         // Send Xiaomi BLE Auth challenge-init packet + AES-128-ECB key verification header
         val keyBytes = hexToBytes(cleanedKey)

@@ -48,8 +48,13 @@ class MiBandBleManager(
 
         // Xiaomi / Huami proprietary wearable service UUIDs
         val SERVICE_XIAOMI_FEE0: UUID = UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb")
+        val SERVICE_XIAOMI_FEE1: UUID = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
         val SERVICE_XIAOMI_FE95: UUID = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
         val CHAR_XIAOMI_ALERT_FALLBACK: UUID = UUID.fromString("00000003-0000-3512-2118-0009af100700")
+        val CHAR_XIAOMI_AUTH: UUID = UUID.fromString("00000009-0000-3512-2118-0009af100700")
+        val SERVICE_XIAOMI_OTA: UUID = UUID.fromString("00001530-0000-3512-2118-0009af100700")
+        val CHAR_XIAOMI_OTA_CTRL: UUID = UUID.fromString("00001531-0000-3512-2118-0009af100700")
+        val CHAR_XIAOMI_OTA_DATA: UUID = UUID.fromString("00001532-0000-3512-2118-0009af100700")
 
         private const val SCAN_TIMEOUT_MS = 15_000L
         private const val RSSI_POLL_INTERVAL_MS = 6_000L
@@ -379,6 +384,28 @@ class MiBandBleManager(
             success
         )
         return success
+    }
+
+    @SuppressLint("MissingPermission")
+    fun hasXiaomiAuthCharacteristic(): Boolean {
+        val gatt = activeGatt ?: return false
+        if (!hasConnectPermission()) return false
+        return gatt.getService(SERVICE_XIAOMI_FEE1)?.getCharacteristic(CHAR_XIAOMI_AUTH) != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun hasXiaomiOtaDataCharacteristic(): Boolean {
+        val gatt = activeGatt ?: return false
+        if (!hasConnectPermission()) return false
+        return gatt.getService(SERVICE_XIAOMI_OTA)?.getCharacteristic(CHAR_XIAOMI_OTA_DATA) != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun writeRawCharacteristic(serviceUuid: UUID, charUuid: UUID, payload: ByteArray): Boolean {
+        val gatt = activeGatt ?: return false
+        if (!hasConnectPermission()) return false
+        val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid) ?: return false
+        return writeCharacteristicBytes(gatt, characteristic, payload)
     }
 
     @SuppressLint("MissingPermission")

@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.info('BandNav 11 Vela QuickApp started')
+  },
+  onDestroy() {
+    console.info('BandNav 11 Vela QuickApp stopped')
+  }
+}
+</script>

@@ -27,11 +27,13 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
@@ -42,11 +44,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -68,9 +70,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.BandScreenProfile
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.ui.BandNavUiState
+import com.example.ui.components.WatchSetupWizardContent
 import com.example.ui.theme.BadgeBlue
 import com.example.ui.theme.BadgeGray
 import com.example.ui.theme.BadgeGreen
@@ -95,12 +99,19 @@ fun WatchDashboardScreen(
     onRequestBlePermissions: () -> Unit,
     onRequestEnableBluetooth: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onRequestPostNotificationPermission: () -> Unit,
     onOpenMiFitness: () -> Unit,
     onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
+    onSelectScreenProfile: (BandScreenProfile) -> Unit,
+    onInstallRpkToBand: (String) -> Unit,
+    onExportRpkFile: () -> Unit,
+    onRenderAndSendTest: () -> Unit,
+    onLaunchGoogleMaps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showBandsSheet by remember { mutableStateOf(false) }
     var showGuideSheet by remember { mutableStateOf(false) }
+    var showSetupWizard by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     val connected = uiState.connectionState as? BleConnectionState.Connected
@@ -371,38 +382,75 @@ fun WatchDashboardScreen(
                         )
 
                         Button(
-                            onClick = onOpenCustomizer,
+                            onClick = { showSetupWizard = true },
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("open_customizer_cta"),
+                                .testTag("open_setup_wizard_cta"),
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.InstallMobile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.watch_customize_cta),
+                                text = stringResource(R.string.watch_setup_cta),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
 
-                        if (connected == null) {
-                            FilledTonalButton(
-                                onClick = { showBandsSheet = true },
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenCustomizer,
                                 modifier = Modifier
+                                    .weight(1f)
                                     .height(48.dp)
-                                    .testTag("open_ble_scanner_cta"),
+                                    .testTag("open_customizer_cta"),
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.BluetoothSearching,
+                                    imageVector = Icons.Rounded.Tune,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.watch_connect_cta))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.watch_customize_cta),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (connected == null) {
+                                FilledTonalButton(
+                                    onClick = { showBandsSheet = true },
+                                    modifier = Modifier
+                                        .weight(0.85f)
+                                        .height(48.dp)
+                                        .testTag("open_ble_scanner_cta"),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BluetoothSearching,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Quét BLE",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -530,6 +578,37 @@ fun WatchDashboardScreen(
                 },
                 onRequestBlePermissions = onRequestBlePermissions,
                 onRequestEnableBluetooth = onRequestEnableBluetooth
+            )
+        }
+    }
+
+    // All-in-App 4-Step Phone-Only Setup Wizard (Permissions -> Band 11 -> bandnav11.rpk -> Test)
+    if (showSetupWizard) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSetupWizard = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            WatchSetupWizardContent(
+                uiState = uiState,
+                onRequestBlePermissions = onRequestBlePermissions,
+                onRequestEnableBluetooth = onRequestEnableBluetooth,
+                onOpenNotificationAccess = onOpenNotificationAccess,
+                onRequestPostNotificationPermission = onRequestPostNotificationPermission,
+                onToggleScan = onToggleScan,
+                onToggleXiaomiFilter = onToggleXiaomiFilter,
+                onConnectDevice = onConnectDevice,
+                onSelectScreenProfile = onSelectScreenProfile,
+                onInstallRpkToBand = onInstallRpkToBand,
+                onExportRpkFile = onExportRpkFile,
+                onOpenMiFitness = onOpenMiFitness,
+                onRenderAndSendTest = onRenderAndSendTest,
+                onLaunchGoogleMaps = {
+                    showSetupWizard = false
+                    onLaunchGoogleMaps()
+                },
+                onFinish = { showSetupWizard = false }
             )
         }
     }

@@ -57,6 +57,16 @@ enum class BandDisplayMode(val labelVi: String) {
     MAP("Bản đồ")
 }
 
+enum class MapThemeStyle(val labelVi: String) {
+    DARK("Bản đồ tối"),
+    LIGHT("Bản đồ sáng")
+}
+
+enum class BandScreenProfile(val labelVi: String, val widthPx: Int, val heightPx: Int) {
+    BAND_11("Mi Band 11 (212×520)", 212, 520),
+    BAND_9_10("Mi Band 9/10 (192×490)", 192, 490)
+}
+
 enum class MapQualityZoom(val labelVi: String, val zoomScale: Float) {
     SHARP_NEAR("Sắc nét · Gần", 1.15f),
     SHARP_MEDIUM("Sắc nét · Vừa", 1.0f),
@@ -103,6 +113,7 @@ enum class WristOrientation(val labelVi: String, val rotationDegrees: Float) {
 
 data class BandInterfaceConfig(
     val displayMode: BandDisplayMode = BandDisplayMode.MAP,
+    val mapThemeStyle: MapThemeStyle = MapThemeStyle.DARK,
     val mapQualityZoom: MapQualityZoom = MapQualityZoom.SHARP_NEAR,
     val fontScale: FontScaleOption = FontScaleOption.DEFAULT,
     val headerInfo: HeaderInfoOption = HeaderInfoOption.CLOCK,
@@ -161,5 +172,7 @@ data class BandNavPreferences(
     val savedPlaces: List<String> = emptyList(),
     val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig(),
     val githubRepoSlug: String = "",
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val xiaomiAuthKey: String = "",
+    val bandScreenProfile: BandScreenProfile = BandScreenProfile.BAND_11
 )

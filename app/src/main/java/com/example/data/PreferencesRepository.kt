@@ -11,11 +11,13 @@ import com.example.model.AppThemeMode
 import com.example.model.BandDisplayMode
 import com.example.model.BandInterfaceConfig
 import com.example.model.BandNavPreferences
+import com.example.model.BandScreenProfile
 import com.example.model.BrightnessOption
 import com.example.model.DeliveryMode
 import com.example.model.FontScaleOption
 import com.example.model.HeaderInfoOption
 import com.example.model.MapQualityZoom
+import com.example.model.MapThemeStyle
 import com.example.model.SpeedDisplayOption
 import com.example.model.VibrationDistanceOption
 import com.example.model.WristOrientation
@@ -42,6 +44,7 @@ class PreferencesRepository(private val context: Context) {
 
         // Watch interface customizer keys
         val UI_DISPLAY_MODE = stringPreferencesKey("ui_display_mode")
+        val UI_MAP_THEME = stringPreferencesKey("ui_map_theme")
         val UI_MAP_ZOOM = stringPreferencesKey("ui_map_zoom")
         val UI_FONT_SCALE = stringPreferencesKey("ui_font_scale")
         val UI_HEADER_INFO = stringPreferencesKey("ui_header_info")
@@ -53,6 +56,10 @@ class PreferencesRepository(private val context: Context) {
         // GitHub auto-update keys
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+
+        // Xiaomi Vela QuickApp bridge keys
+        val XIAOMI_AUTH_KEY = stringPreferencesKey("xiaomi_auth_key")
+        val BAND_SCREEN_PROFILE = stringPreferencesKey("band_screen_profile")
     }
 
     val preferencesFlow: Flow<BandNavPreferences> = context.bandNavDataStore.data.map { prefs ->
@@ -71,6 +78,8 @@ class PreferencesRepository(private val context: Context) {
         val interfaceConfig = BandInterfaceConfig(
             displayMode = BandDisplayMode.entries.firstOrNull { it.name == prefs[Keys.UI_DISPLAY_MODE] }
                 ?: BandDisplayMode.MAP,
+            mapThemeStyle = MapThemeStyle.entries.firstOrNull { it.name == prefs[Keys.UI_MAP_THEME] }
+                ?: MapThemeStyle.DARK,
             mapQualityZoom = MapQualityZoom.entries.firstOrNull { it.name == prefs[Keys.UI_MAP_ZOOM] }
                 ?: MapQualityZoom.SHARP_NEAR,
             fontScale = FontScaleOption.entries.firstOrNull { it.name == prefs[Keys.UI_FONT_SCALE] }
@@ -87,6 +96,9 @@ class PreferencesRepository(private val context: Context) {
                 ?: WristOrientation.NORMAL
         )
 
+        val screenProfile = BandScreenProfile.entries.firstOrNull { it.name == prefs[Keys.BAND_SCREEN_PROFILE] }
+            ?: BandScreenProfile.BAND_11
+
         BandNavPreferences(
             deliveryMode = deliveryMode,
             themeMode = themeMode,
@@ -100,7 +112,9 @@ class PreferencesRepository(private val context: Context) {
             savedPlaces = places,
             interfaceConfig = interfaceConfig,
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            xiaomiAuthKey = prefs[Keys.XIAOMI_AUTH_KEY].orEmpty(),
+            bandScreenProfile = screenProfile
         )
     }
 
@@ -219,6 +233,19 @@ class PreferencesRepository(private val context: Context) {
                 .filter { it.isNotEmpty() && it != place }
             prefs[Keys.SAVED_PLACES] = updated.joinToString("\n")
         }
+    }
+
+    suspend fun setMapThemeStyle(style: MapThemeStyle) {
+        context.bandNavDataStore.edit { it[Keys.UI_MAP_THEME] = style.name }
+    }
+
+    suspend fun setXiaomiAuthKey(key: String) {
+        val cleaned = key.trim().replace(" ", "").lowercase()
+        context.bandNavDataStore.edit { it[Keys.XIAOMI_AUTH_KEY] = cleaned }
+    }
+
+    suspend fun setBandScreenProfile(profile: BandScreenProfile) {
+        context.bandNavDataStore.edit { it[Keys.BAND_SCREEN_PROFILE] = profile.name }
     }
 
     suspend fun setGitHubRepoSlug(slug: String) {

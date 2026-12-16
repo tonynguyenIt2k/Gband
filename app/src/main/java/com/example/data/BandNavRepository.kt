@@ -1,7 +1,13 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
+import com.example.ble.BandMapFrameRenderer
+import com.example.ble.BundledRpkInfo
 import com.example.ble.MiBandBleManager
+import com.example.ble.RenderedBandFrame
+import com.example.ble.RpkInstallState
+import com.example.ble.VelaQuickAppInstaller
 import com.example.model.BandNavPreferences
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
@@ -50,6 +56,15 @@ class BandNavRepository(private val appContext: Context) {
         onLog = { channel, summary, success -> appendLog(channel, summary, success) }
     )
 
+    val velaInstaller = VelaQuickAppInstaller(
+        context = appContext,
+        bleManager = bleManager,
+        onLog = { channel, summary, success -> appendLog(channel, summary, success) }
+    )
+
+    val rpkInstallState: StateFlow<RpkInstallState> = velaInstaller.installState
+    val bundledRpkInfo: BundledRpkInfo = velaInstaller.inspectBundledRpk()
+
     val connectionState: StateFlow<BleConnectionState> = bleManager.connectionState
     val scannedDevices: StateFlow<List<BleDeviceItem>> = bleManager.scannedDevices
     val bondedDevices: StateFlow<List<BleDeviceItem>> = bleManager.bondedDevices
@@ -60,6 +75,9 @@ class BandNavRepository(private val appContext: Context) {
 
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
+
+    private val _latestRenderedFrame = MutableStateFlow<RenderedBandFrame?>(null)
+    val latestRenderedFrame: StateFlow<RenderedBandFrame?> = _latestRenderedFrame.asStateFlow()
 
     private var lastForwardedKey: String = ""
     private var lastForwardedTimeMs: Long = 0L
@@ -150,11 +168,41 @@ class BandNavRepository(private val appContext: Context) {
         dispatchStepToBand(step, preferences.value)
     }
 
+    fun renderPreviewFrameNow(): RenderedBandFrame {
+        val prefs = preferences.value
+        val step = _currentNavigation.value
+        val frame = BandMapFrameRenderer.renderFrame(
+            step = step,
+            config = prefs.interfaceConfig,
+            profile = prefs.bandScreenProfile,
+            stripDiacritics = prefs.stripDiacritics
+        )
+        _latestRenderedFrame.value = frame
+        val kbStr = String.format(Locale.US, "%.1f KB", frame.sizeKb)
+        val authHint = if (prefs.xiaomiAuthKey.length >= 16) "AuthKey sẵn sàng" else "Chưa nhập AuthKey"
+        appendLog(
+            "Vela Frame",
+            "Đã xuất khung ${frame.widthPx}×${frame.heightPx} ($kbStr, ${frame.bleChunkCount} gói BLE • $authHint)",
+            true
+        )
+        return frame
+    }
+
     private fun dispatchStepToBand(step: NavigationStep, prefs: BandNavPreferences) {
         val (title, body) = MapsNotificationParser.formatForBand(
             step = step,
             stripDiacritics = prefs.stripDiacritics
         )
+
+        // Render live bitmap frame for Vela QuickApp (.rpk) display
+        val frame = BandMapFrameRenderer.renderFrame(
+            step = step,
+            config = prefs.interfaceConfig,
+            profile = prefs.bandScreenProfile,
+            stripDiacritics = prefs.stripDiacritics
+        )
+        _latestRenderedFrame.value = frame
+
         val vibThreshold = prefs.interfaceConfig.vibrationDistance.thresholdMeters
         val shouldVibrateStrong = prefs.vibrateOnTurn &&
             vibThreshold > 0 &&
@@ -235,7 +283,23 @@ class BandNavRepository(private val appContext: Context) {
         _syncLogs.value = (listOf(entry) + _syncLogs.value).take(40)
     }
 
+    suspend fun installBundledRpk(authKeyHex: String) {
+        velaInstaller.installBundledRpkOverBle(authKeyHex)
+    }
+
+    suspend fun exportBundledRpk(uri: Uri): Boolean {
+        return velaInstaller.exportBundledRpkToUri(uri)
+    }
+
+    fun resetRpkInstallState() {
+        velaInstaller.resetState()
+    }
+
     fun clearLogs() {
+        repoClearLogsInternal()
+    }
+
+    private fun repoClearLogsInternal() {
         _syncLogs.value = emptyList()
     }
 }

@@ -59,6 +59,11 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
+      - name: Bundle Vela QuickApp (.rpk) into Android assets
+        run: |
+          mkdir -p app/src/main/assets
+          (cd vela-bandnav-app/src && zip -r ../../app/src/main/assets/bandnav11.rpk .)
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -68,15 +73,18 @@ jobs:
             -PappVersionCode=${{ steps.version.outputs.version_code }} \
             -PappVersionName=${{ steps.version.outputs.version_name }}
 
-      - name: Prepare versioned APK artifact
+      - name: Prepare versioned APK and Vela QuickApp bundle
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk "BandNav11-${{ steps.version.outputs.tag_name }}.apk"
+          zip -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
         with:
           name: BandNav11-${{ steps.version.outputs.tag_name }}
-          path: BandNav11-${{ steps.version.outputs.tag_name }}.apk
+          path: |
+            BandNav11-${{ steps.version.outputs.tag_name }}.apk
+            vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip
 
       - name: Publish GitHub Release with APK
         uses: softprops/action-gh-release@v2
@@ -84,4 +92,6 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag_name }}
           name: BandNav 11 ${{ steps.version.outputs.tag_name }}
           generate_release_notes: true
-          files: BandNav11-${{ steps.version.outputs.tag_name }}.apk
+          files: |
+            BandNav11-${{ steps.version.outputs.tag_name }}.apk
+            vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip

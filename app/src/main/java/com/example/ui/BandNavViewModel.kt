@@ -1,13 +1,18 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BandNavApplication
 import com.example.BuildConfig
+import com.example.ble.BundledRpkInfo
+import com.example.ble.RenderedBandFrame
+import com.example.ble.RpkInstallState
 import com.example.model.AppThemeMode
 import com.example.model.BandDisplayMode
 import com.example.model.BandNavPreferences
+import com.example.model.BandScreenProfile
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.model.BrightnessOption
@@ -15,6 +20,7 @@ import com.example.model.DeliveryMode
 import com.example.model.FontScaleOption
 import com.example.model.HeaderInfoOption
 import com.example.model.MapQualityZoom
+import com.example.model.MapThemeStyle
 import com.example.model.NavigationStep
 import com.example.model.SpeedDisplayOption
 import com.example.model.SyncLogEntry
@@ -56,7 +62,10 @@ data class BandNavUiState(
     val destinationInput: String = "",
     val selectedTravelMode: TravelMode = TravelMode.MOTORCYCLE,
     val currentAppVersion: String = BuildConfig.VERSION_NAME,
-    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle
+    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
+    val latestRenderedFrame: RenderedBandFrame? = null,
+    val rpkInstallState: RpkInstallState = RpkInstallState.Idle,
+    val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false)
 )
 
 class BandNavViewModel(application: Application) : AndroidViewModel(application) {
@@ -86,7 +95,9 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         _readiness,
         _destinationInput,
         _travelMode,
-        _updateCheckResult
+        _updateCheckResult,
+        repo.latestRenderedFrame,
+        repo.rpkInstallState
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -95,7 +106,9 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             readiness = values[3] as SystemReadiness,
             destinationInput = values[4] as String,
             travelMode = values[5] as TravelMode,
-            updateCheckResult = values[6] as UpdateCheckResult
+            updateCheckResult = values[6] as UpdateCheckResult,
+            latestRenderedFrame = values[7] as RenderedBandFrame?,
+            rpkInstallState = values[8] as RpkInstallState
         )
     }
 
@@ -113,12 +126,18 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             destinationInput = sec.destinationInput,
             selectedTravelMode = sec.travelMode,
             currentAppVersion = BuildConfig.VERSION_NAME,
-            updateCheckResult = sec.updateCheckResult
+            updateCheckResult = sec.updateCheckResult,
+            latestRenderedFrame = sec.latestRenderedFrame,
+            rpkInstallState = sec.rpkInstallState,
+            bundledRpkInfo = repo.bundledRpkInfo
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = BandNavUiState(readiness = _readiness.value)
+        initialValue = BandNavUiState(
+            readiness = _readiness.value,
+            bundledRpkInfo = repo.bundledRpkInfo
+        )
     )
 
     private data class CoreSnapshot(
@@ -136,7 +155,9 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val readiness: SystemReadiness,
         val destinationInput: String,
         val travelMode: TravelMode,
-        val updateCheckResult: UpdateCheckResult
+        val updateCheckResult: UpdateCheckResult,
+        val latestRenderedFrame: RenderedBandFrame?,
+        val rpkInstallState: RpkInstallState
     )
 
     init {
@@ -265,6 +286,40 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     // Watch Interface Customizer actions
     fun setDisplayMode(mode: BandDisplayMode) {
         viewModelScope.launch { repo.preferencesRepository.setDisplayMode(mode) }
+    }
+
+    fun setMapThemeStyle(style: MapThemeStyle) {
+        viewModelScope.launch { repo.preferencesRepository.setMapThemeStyle(style) }
+    }
+
+    fun setXiaomiAuthKey(key: String) {
+        viewModelScope.launch { repo.preferencesRepository.setXiaomiAuthKey(key) }
+    }
+
+    fun setBandScreenProfile(profile: BandScreenProfile) {
+        viewModelScope.launch { repo.preferencesRepository.setBandScreenProfile(profile) }
+    }
+
+    fun renderPreviewFrameNow() {
+        repo.renderPreviewFrameNow()
+    }
+
+    fun installRpkToBand(authKeyDraft: String) {
+        viewModelScope.launch {
+            repo.preferencesRepository.setXiaomiAuthKey(authKeyDraft)
+            repo.installBundledRpk(authKeyDraft)
+        }
+    }
+
+    fun exportBundledRpkToUri(uri: Uri, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = repo.exportBundledRpk(uri)
+            onResult(ok)
+        }
+    }
+
+    fun resetRpkInstallState() {
+        repo.resetRpkInstallState()
     }
 
     fun setMapQualityZoom(option: MapQualityZoom) {

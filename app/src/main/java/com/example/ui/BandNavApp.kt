@@ -179,6 +179,20 @@ fun BandNavApp(
         viewModel.refreshSystemStatus()
     }
 
+    val exportRpkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBundledRpkToUri(uri) { ok ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (ok) "Đã lưu file bandnav11.rpk vào bộ nhớ máy" else "Không thể lưu file bandnav11.rpk"
+                    )
+                }
+            }
+        }
+    }
+
     fun requestBlePermissions() {
         val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(
@@ -317,6 +331,7 @@ fun BandNavApp(
                                     onOpenNotificationAccess = {
                                         MapsIntentHelper.openNotificationListenerSettings(context)
                                     },
+                                    onRequestPostNotificationPermission = ::requestPostNotificationPermission,
                                     onOpenMiFitness = {
                                         val opened = MapsIntentHelper.openMiFitnessApp(context)
                                         if (!opened) {
@@ -332,6 +347,24 @@ fun BandNavApp(
                                                 snackbarHostState.showSnackbar("Không thể mở liên kết tải APK")
                                             }
                                         }
+                                    },
+                                    onSelectScreenProfile = viewModel::setBandScreenProfile,
+                                    onInstallRpkToBand = viewModel::installRpkToBand,
+                                    onExportRpkFile = { exportRpkLauncher.launch("bandnav11.rpk") },
+                                    onRenderAndSendTest = {
+                                        viewModel.renderPreviewFrameNow()
+                                        viewModel.sendTestNavigationStep()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã xuất khung bản đồ tối và gửi thử sang Mi Band 11")
+                                        }
+                                    },
+                                    onLaunchGoogleMaps = {
+                                        val ok = viewModel.startGoogleMaps(null)
+                                        if (!ok) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở Google Maps trên thiết bị này")
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -341,6 +374,7 @@ fun BandNavApp(
                                     uiState = uiState,
                                     onBack = { navController.popBackStack() },
                                     onSelectDisplayMode = viewModel::setDisplayMode,
+                                    onSelectMapThemeStyle = viewModel::setMapThemeStyle,
                                     onSelectMapQualityZoom = viewModel::setMapQualityZoom,
                                     onSelectFontScale = viewModel::setFontScale,
                                     onSelectHeaderInfo = viewModel::setHeaderInfo,

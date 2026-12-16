@@ -61,6 +61,7 @@ import com.example.model.BrightnessOption
 import com.example.model.FontScaleOption
 import com.example.model.HeaderInfoOption
 import com.example.model.MapQualityZoom
+import com.example.model.MapThemeStyle
 import com.example.model.SpeedDisplayOption
 import com.example.model.VibrationDistanceOption
 import com.example.model.WristOrientation
@@ -90,6 +91,7 @@ fun InterfaceCustomizerScreen(
     uiState: BandNavUiState,
     onBack: () -> Unit,
     onSelectDisplayMode: (BandDisplayMode) -> Unit,
+    onSelectMapThemeStyle: (MapThemeStyle) -> Unit,
     onSelectMapQualityZoom: (MapQualityZoom) -> Unit,
     onSelectFontScale: (FontScaleOption) -> Unit,
     onSelectHeaderInfo: (HeaderInfoOption) -> Unit,
@@ -240,11 +242,12 @@ fun InterfaceCustomizerScreen(
                     modifier = Modifier.weight(0.55f),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
+                    val mapShortTheme = if (config.mapThemeStyle == MapThemeStyle.DARK) "Tối" else "Sáng"
                     CustomizerOptionCard(
                         badgeColor = BadgeBlue,
                         icon = Icons.Rounded.Map,
                         title = stringResource(R.string.customizer_opt_map),
-                        subtitle = config.mapQualityZoom.labelVi,
+                        subtitle = "$mapShortTheme · ${config.mapQualityZoom.labelVi}",
                         testTag = "opt_map_zoom",
                         onClick = { activeSheet = CustomizerSheetType.MAP_ZOOM }
                     )
@@ -330,15 +333,104 @@ fun InterfaceCustomizerScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             when (sheetType) {
-                CustomizerSheetType.MAP_ZOOM -> OptionPickerSheet(
-                    title = stringResource(R.string.customizer_opt_map),
-                    options = MapQualityZoom.entries.map { it to it.labelVi },
-                    selected = config.mapQualityZoom,
-                    onSelect = {
-                        onSelectMapQualityZoom(it)
-                        activeSheet = null
+                CustomizerSheetType.MAP_ZOOM -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.customizer_opt_map),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Màu nền bản đồ trên Mi Band 11",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MapThemeStyle.entries.forEach { style ->
+                            val isSelected = config.mapThemeStyle == style
+                            Surface(
+                                onClick = { onSelectMapThemeStyle(style) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("map_theme_${style.name.lowercase()}"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = style.labelVi,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
                     }
-                )
+                    Text(
+                        text = "Độ sắc nét & thu phóng",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    MapQualityZoom.entries.forEach { zoomOpt ->
+                        val isSelected = zoomOpt == config.mapQualityZoom
+                        Surface(
+                            onClick = {
+                                onSelectMapQualityZoom(zoomOpt)
+                                activeSheet = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = zoomOpt.labelVi,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 CustomizerSheetType.FONT_SCALE -> OptionPickerSheet(
                     title = stringResource(R.string.customizer_opt_size),
                     options = FontScaleOption.entries.map { it to it.labelVi },

@@ -11,8 +11,9 @@
     <!-- Watch dashboard (Screenshot 1) -->
     <string name="watch_title">Đồng hồ</string>
     <string name="watch_bands_picker">Bands</string>
-    <string name="watch_action_card_desc">Tùy chỉnh bản đồ, tốc độ và đồng bộ chỉ dẫn Google Maps trực tiếp lên Mi Band 11.</string>
-    <string name="watch_customize_cta">Tùy chỉnh giao diện đồng hồ</string>
+    <string name="watch_action_card_desc">Cài gói BandNav 11 (.rpk), kết nối Mi Band 11 và đồng bộ bản đồ Google Maps ngay trên điện thoại.</string>
+    <string name="watch_setup_cta">Thiết lập &amp; Cài lên đồng hồ</string>
+    <string name="watch_customize_cta">Tùy chỉnh giao diện</string>
     <string name="watch_connect_cta">Quét &amp; Kết nối Mi Band 11</string>
     <string name="watch_stat_battery">Pin</string>
     <string name="watch_stat_interface">Giao diện</string>

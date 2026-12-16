@@ -1,0 +1,203 @@
+<template>
+  <div class="root" @swipe="onSwipe">
+    <!-- Full-screen received dark/light map bitmap frame from BandNav 11 Android -->
+    <image
+      if="{{ frameSrc }}"
+      class="map-frame"
+      src="{{ frameSrc }}"
+    ></image>
+
+    <!-- Native AMOLED Dark Map HUD Fallback when waiting for frame image -->
+    <div else class="hud-fallback">
+      <text class="clock">{{ clock }}</text>
+
+      <div class="speed-badge">
+        <text class="speed-text">{{ speedLimit }}</text>
+      </div>
+
+      <div class="center-info">
+        <text class="arrow-glyph">{{ glyph }}</text>
+        <text class="distance-text">{{ distance }}</text>
+        <text class="road-text">{{ road }}</text>
+      </div>
+
+      <text class="status-pill">{{ connStatus }}</text>
+    </div>
+  </div>
+</template>
+
+<script>
+import interconnect from '@system.interconnect'
+import vibrator from '@system.vibrator'
+import brightness from '@system.brightness'
+import app from '@system.app'
+
+export default {
+  private: {
+    conn: null,
+    clock: '12:43',
+    speedLimit: '50',
+    glyph: '↰',
+    distance: '20 m',
+    road: 'Đang chờ Google Maps…',
+    connStatus: 'Chờ kết nối BandNav 11',
+    frameSrc: ''
+  },
+
+  onInit() {
+    this.updateLocalClock()
+    this.keepAwake(true)
+    this.initInterconnect()
+  },
+
+  onDestroy() {
+    this.keepAwake(false)
+  },
+
+  updateLocalClock() {
+    const now = new Date()
+    const hh = String(now.getHours()).padStart(2, '0')
+    const mm = String(now.getMinutes()).padStart(2, '0')
+    this.clock = `${hh}:${mm}`
+  },
+
+  keepAwake(enabled) {
+    try {
+      brightness.setKeepScreenOn({ keepScreenOn: enabled })
+    } catch (e) {
+      console.warn('KeepScreenOn unavailable', e)
+    }
+  },
+
+  initInterconnect() {
+    try {
+      this.conn = interconnect.instance()
+      this.conn.onopen = () => {
+        this.connStatus = 'Đã kết nối BandNav 11'
+      }
+      this.conn.onclose = () => {
+        this.connStatus = 'Mất kết nối điện thoại'
+      }
+      this.conn.onmessage = (event) => {
+        this.handleIncomingPayload(event.data)
+      }
+    } catch (e) {
+      this.connStatus = 'Lỗi Interconnect'
+    }
+  },
+
+  handleIncomingPayload(rawData) {
+    try {
+      const payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData
+      if (!payload || payload.type !== 'nav_frame') return
+
+      if (payload.clk) this.clock = payload.clk
+      if (payload.glyph) this.glyph = payload.glyph
+      if (payload.d) this.distance = payload.d
+      if (payload.r) this.road = payload.r
+      if (payload.lim) this.speedLimit = String(payload.lim)
+      if (payload.img) {
+        this.frameSrc = `data:image/jpeg;base64,${payload.img}`
+      }
+      this.connStatus = payload.eta ? `ETA ${payload.eta}` : 'Đang dẫn đường'
+
+      if (payload.vib) {
+        vibrator.vibrate({ mode: 'short' })
+      }
+    } catch (e) {
+      console.error('Failed to parse nav_frame payload', e)
+    }
+  },
+
+  onSwipe(event) {
+    if (event.direction === 'right') {
+      app.terminate()
+    }
+  }
+}
+</script>
+
+<style>
+.root {
+  width: 212px;
+  height: 520px;
+  background-color: #000000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-frame {
+  width: 212px;
+  height: 520px;
+  object-fit: cover;
+}
+
+.hud-fallback {
+  width: 212px;
+  height: 520px;
+  background-color: #16191e;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 26px;
+  padding-bottom: 34px;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.clock {
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: bold;
+}
+
+.speed-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
+  background-color: #ffffff;
+  border-width: 5px;
+  border-color: #dc2626;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  margin-left: 6px;
+}
+
+.speed-text {
+  color: #111827;
+  font-size: 22px;
+  font-weight: bold;
+}
+
+.center-info {
+  flex-direction: column;
+  align-items: center;
+}
+
+.arrow-glyph {
+  color: #2563eb;
+  font-size: 62px;
+  font-weight: bold;
+}
+
+.distance-text {
+  color: #ffffff;
+  font-size: 34px;
+  font-weight: bold;
+  margin-top: 6px;
+}
+
+.road-text {
+  color: #e5e7eb;
+  font-size: 18px;
+  text-align: center;
+  margin-top: 6px;
+}
+
+.status-pill {
+  color: #93c5fd;
+  font-size: 14px;
+}
+</style>

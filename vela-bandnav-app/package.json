@@ -1,0 +1,13 @@
+{
+  "name": "vela-bandnav-11",
+  "version": "1.0.0",
+  "description": "Xiaomi Vela QuickApp (.rpk) hiển thị bản đồ dẫn đường Google Maps toàn màn hình trên Xiaomi Smart Band 11 / 10 / 9",
+  "scripts": {
+    "build": "aiot-toolkit build",
+    "release": "aiot-toolkit release",
+    "watch": "aiot-toolkit watch"
+  },
+  "devDependencies": {
+    "aiot-toolkit": "^2.0.0"
+  }
+}

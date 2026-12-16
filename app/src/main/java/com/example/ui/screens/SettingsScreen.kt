@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
@@ -34,18 +36,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AppThemeMode
 import com.example.model.DeliveryMode
 import com.example.ui.BandNavUiState
+import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
 fun SettingsScreen(
     uiState: BandNavUiState,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
     onSelectDeliveryMode: (DeliveryMode) -> Unit,
     onToggleStripDiacritics: (Boolean) -> Unit,
     onToggleVibrateOnTurn: (Boolean) -> Unit,
@@ -59,7 +66,7 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 108.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -71,15 +78,89 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = stringResource(R.string.nav_settings),
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
                     color = MaterialTheme.colorScheme.onBackground
                 )
+
+                // Theme Mode Segmented Pill Card (Light / Dark / System)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DarkMode,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Giao diện ứng dụng",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AppThemeMode.entries.forEach { mode ->
+                                    val selected = prefs.themeMode == mode
+                                    Surface(
+                                        onClick = { onSelectThemeMode(mode) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("theme_mode_${mode.name.lowercase()}"),
+                                        shape = RoundedCornerShape(50),
+                                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                        shadowElevation = if (selected) 2.dp else 0.dp
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = mode.labelVi,
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Delivery Mode Selection Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
@@ -120,7 +201,7 @@ fun SettingsScreen(
                 // Mi Fitness HyperOS Setup Tip Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))
                 ) {
@@ -150,7 +231,10 @@ fun SettingsScreen(
                         )
                         FilledTonalButton(
                             onClick = onOpenMiFitness,
-                            modifier = Modifier.testTag("open_mi_fitness_button")
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("open_mi_fitness_button"),
+                            shape = RoundedCornerShape(50)
                         ) {
                             Text(stringResource(R.string.settings_open_mi_fitness))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -166,7 +250,7 @@ fun SettingsScreen(
                 // Display & Bridge Switches Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
@@ -217,7 +301,7 @@ fun SettingsScreen(
                 // Live Sync Log Console
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
@@ -237,7 +321,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Terminal,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
                                     text = stringResource(R.string.settings_logs_title),
@@ -271,7 +355,7 @@ fun SettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 uiState.syncLogs.take(15).forEach { entry ->
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                                     ) {
                                         Row(
@@ -289,7 +373,7 @@ fun SettingsScreen(
                                                 },
                                                 contentDescription = null,
                                                 tint = if (entry.success) {
-                                                    MaterialTheme.colorScheme.primary
+                                                    BadgeGreen
                                                 } else {
                                                     MaterialTheme.colorScheme.error
                                                 },
@@ -304,7 +388,7 @@ fun SettingsScreen(
                                                         fontFamily = JetBrainsMonoFamily,
                                                         fontWeight = FontWeight.SemiBold
                                                     ),
-                                                    color = MaterialTheme.colorScheme.tertiary
+                                                    color = MaterialTheme.colorScheme.primary
                                                 )
                                                 Text(
                                                     text = entry.summary,
@@ -337,7 +421,7 @@ private fun DeliveryModeOption(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(18.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
         } else {

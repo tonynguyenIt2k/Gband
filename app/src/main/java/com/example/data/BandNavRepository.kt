@@ -155,7 +155,10 @@ class BandNavRepository(private val appContext: Context) {
             step = step,
             stripDiacritics = prefs.stripDiacritics
         )
-        val shouldVibrateStrong = prefs.vibrateOnTurn && (step.distanceMeters == null || step.distanceMeters <= 150)
+        val vibThreshold = prefs.interfaceConfig.vibrationDistance.thresholdMeters
+        val shouldVibrateStrong = prefs.vibrateOnTurn &&
+            vibThreshold > 0 &&
+            (step.distanceMeters == null || step.distanceMeters <= vibThreshold)
 
         var bleSent = false
         var mirrorSent = false

@@ -4,13 +4,22 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BandNavApplication
+import com.example.model.AppThemeMode
+import com.example.model.BandDisplayMode
 import com.example.model.BandNavPreferences
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
+import com.example.model.BrightnessOption
 import com.example.model.DeliveryMode
+import com.example.model.FontScaleOption
+import com.example.model.HeaderInfoOption
+import com.example.model.MapQualityZoom
 import com.example.model.NavigationStep
+import com.example.model.SpeedDisplayOption
 import com.example.model.SyncLogEntry
 import com.example.model.TravelMode
+import com.example.model.VibrationDistanceOption
+import com.example.model.WristOrientation
 import com.example.util.MapsIntentHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -210,6 +219,10 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.preferencesRepository.setDeliveryMode(mode) }
     }
 
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { repo.preferencesRepository.setThemeMode(mode) }
+    }
+
     fun setStripDiacritics(enabled: Boolean) {
         viewModelScope.launch { repo.preferencesRepository.setStripDiacritics(enabled) }
     }
@@ -228,6 +241,43 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun setXiaomiFilterOnly(enabled: Boolean) {
         viewModelScope.launch { repo.preferencesRepository.setXiaomiFilterOnly(enabled) }
+    }
+
+    // Watch Interface Customizer actions
+    fun setDisplayMode(mode: BandDisplayMode) {
+        viewModelScope.launch { repo.preferencesRepository.setDisplayMode(mode) }
+    }
+
+    fun setMapQualityZoom(option: MapQualityZoom) {
+        viewModelScope.launch { repo.preferencesRepository.setMapQualityZoom(option) }
+    }
+
+    fun setFontScale(option: FontScaleOption) {
+        viewModelScope.launch { repo.preferencesRepository.setFontScale(option) }
+    }
+
+    fun setHeaderInfo(option: HeaderInfoOption) {
+        viewModelScope.launch { repo.preferencesRepository.setHeaderInfo(option) }
+    }
+
+    fun setSpeedDisplay(option: SpeedDisplayOption) {
+        viewModelScope.launch { repo.preferencesRepository.setSpeedDisplay(option) }
+    }
+
+    fun setBrightness(option: BrightnessOption) {
+        viewModelScope.launch { repo.preferencesRepository.setBrightness(option) }
+    }
+
+    fun setVibrationDistance(option: VibrationDistanceOption) {
+        viewModelScope.launch { repo.preferencesRepository.setVibrationDistance(option) }
+    }
+
+    fun setWristOrientation(option: WristOrientation) {
+        viewModelScope.launch { repo.preferencesRepository.setWristOrientation(option) }
+    }
+
+    fun resetInterfaceConfig() {
+        viewModelScope.launch { repo.preferencesRepository.resetInterfaceConfig() }
     }
 
     fun clearLogs() {

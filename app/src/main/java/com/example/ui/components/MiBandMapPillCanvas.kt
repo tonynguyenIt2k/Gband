@@ -1,0 +1,589 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.RoundaboutRight
+import androidx.compose.material.icons.rounded.TurnLeft
+import androidx.compose.material.icons.rounded.TurnRight
+import androidx.compose.material.icons.rounded.TurnSharpLeft
+import androidx.compose.material.icons.rounded.TurnSharpRight
+import androidx.compose.material.icons.rounded.UTurnLeft
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.model.BandDisplayMode
+import com.example.model.BandInterfaceConfig
+import com.example.model.HeaderInfoOption
+import com.example.model.ManeuverType
+import com.example.model.NavigationStep
+import com.example.model.SpeedDisplayOption
+import com.example.ui.theme.BadgeBlue
+import com.example.ui.theme.EmeraldGlow
+import com.example.ui.theme.SpaceGroteskFamily
+import com.example.util.MapsNotificationParser
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun MiBandMapPillCanvas(
+    config: BandInterfaceConfig,
+    navigationStep: NavigationStep,
+    stripDiacritics: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val rotation by animateFloatAsState(
+        targetValue = config.wristOrientation.rotationDegrees,
+        animationSpec = spring(),
+        label = "wrist_rotation"
+    )
+
+    val activeManeuver = if (navigationStep.isActive) navigationStep.maneuver else ManeuverType.LEFT
+    val rawDistance = if (navigationStep.isActive && navigationStep.distanceText.isNotBlank()) {
+        navigationStep.distanceText
+    } else {
+        "150 m"
+    }
+    val rawStreet = if (navigationStep.isActive) {
+        navigationStep.roadName.ifBlank { navigationStep.instruction.ifBlank { "Nguyễn Huệ" } }
+    } else {
+        "Nguyễn Huệ"
+    }
+    val streetDisplay = if (stripDiacritics) {
+        MapsNotificationParser.stripVietnameseDiacritics(rawStreet)
+    } else {
+        rawStreet
+    }
+
+    val liveClock = remember(navigationStep.timestampMs) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    }
+    val etaDisplay = navigationStep.etaText.ifBlank { "8 phút" }
+
+    val headerText = when (config.headerInfo) {
+        HeaderInfoOption.CLOCK -> liveClock
+        HeaderInfoOption.ETA -> etaDisplay
+        HeaderInfoOption.CLOCK_AND_ETA -> "$liveClock · $etaDisplay"
+        HeaderInfoOption.HIDDEN -> ""
+    }
+
+    // Pill-shaped Mi Band 11 Hardware Frame
+    Box(
+        modifier = modifier
+            .aspectRatio(0.47f)
+            .rotate(rotation)
+            .shadow(14.dp, RoundedCornerShape(percent = 50), clip = false)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(Color(0xFF15161A))
+            .border(
+                width = 2.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF4B5563), Color(0xFF111827), Color(0xFF374151))
+                ),
+                shape = RoundedCornerShape(percent = 50)
+            )
+            .padding(7.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(percent = 50))
+                .background(Color(0xFF06080C))
+        ) {
+            AnimatedContent(
+                targetState = config.displayMode,
+                transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(180))) },
+                label = "band_mode_switch"
+            ) { mode ->
+                if (mode == BandDisplayMode.MAP) {
+                    MapModeBandFace(
+                        config = config,
+                        maneuver = activeManeuver,
+                        distanceText = rawDistance,
+                        streetText = streetDisplay,
+                        headerText = headerText
+                    )
+                } else {
+                    TextModeBandFace(
+                        config = config,
+                        maneuver = activeManeuver,
+                        distanceText = rawDistance,
+                        streetText = streetDisplay,
+                        headerText = headerText
+                    )
+                }
+            }
+
+            // Brightness simulation dim overlay
+            if (config.brightness.dimOverlayAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = config.brightness.dimOverlayAlpha))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapModeBandFace(
+    config: BandInterfaceConfig,
+    maneuver: ManeuverType,
+    distanceText: String,
+    streetText: String,
+    headerText: String
+) {
+    val zoomScale = config.mapQualityZoom.zoomScale
+    val fontScale = config.fontScale.scaleFactor
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Stylized Crisp Vector City Map + Blue Active Route Canvas
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+
+            // Map base background (warm crisp daylight map cream)
+            drawRect(color = Color(0xFFF3F1EC))
+
+            scale(scale = zoomScale, pivot = Offset(w * 0.5f, h * 0.45f)) {
+                // Soft rose commercial/landmark zone on right (matches Screenshot 2)
+                drawRoundRect(
+                    color = Color(0xFFF6DFE4),
+                    topLeft = Offset(w * 0.60f, h * 0.08f),
+                    size = Size(w * 0.48f, h * 0.62f),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+
+                // Soft sage park block top-left
+                drawRoundRect(
+                    color = Color(0xFFE3F2E6),
+                    topLeft = Offset(-w * 0.05f, h * 0.06f),
+                    size = Size(w * 0.36f, h * 0.22f),
+                    cornerRadius = CornerRadius(10f, 10f)
+                )
+
+                // Secondary building footprints
+                val blockColor = Color(0xFFEAE7E0)
+                drawRoundRect(blockColor, Offset(w * 0.06f, h * 0.42f), Size(w * 0.24f, h * 0.14f), CornerRadius(6f, 6f))
+                drawRoundRect(blockColor, Offset(w * 0.08f, h * 0.59f), Size(w * 0.28f, h * 0.12f), CornerRadius(6f, 6f))
+                drawRoundRect(blockColor, Offset(w * 0.66f, h * 0.56f), Size(w * 0.26f, h * 0.12f), CornerRadius(6f, 6f))
+
+                // Crisp white city streets
+                val roadStroke = Stroke(width = w * 0.075f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val minorRoadStroke = Stroke(width = w * 0.036f, cap = StrokeCap.Round)
+
+                // Horizontal cross-street (at turn junction)
+                drawLine(Color.White, Offset(-w * 0.1f, h * 0.36f), Offset(w * 1.1f, h * 0.36f), strokeWidth = w * 0.085f)
+                // Main vertical avenue
+                drawLine(Color.White, Offset(w * 0.52f, -h * 0.05f), Offset(w * 0.52f, h * 1.05f), strokeWidth = w * 0.095f)
+                // Diagonal / secondary streets
+                drawLine(Color.White, Offset(-w * 0.05f, h * 0.57f), Offset(w * 1.05f, h * 0.52f), strokeWidth = minorRoadStroke.width)
+                drawLine(Color.White, Offset(w * 0.22f, h * 0.15f), Offset(w * 0.26f, h * 0.72f), strokeWidth = minorRoadStroke.width)
+                drawLine(Color.White, Offset(w * 0.78f, h * 0.20f), Offset(w * 0.88f, h * 0.66f), strokeWidth = minorRoadStroke.width)
+
+                // Active Google Maps Blue Route Line
+                val routePath = Path().apply {
+                    moveTo(w * 0.52f, h * 0.80f)
+                    lineTo(w * 0.52f, h * 0.36f)
+                    when (maneuver) {
+                        ManeuverType.RIGHT, ManeuverType.SLIGHT_RIGHT, ManeuverType.SHARP_RIGHT -> {
+                            lineTo(w * 1.05f, h * 0.36f)
+                        }
+                        ManeuverType.STRAIGHT, ManeuverType.ARRIVED -> {
+                            lineTo(w * 0.52f, h * 0.06f)
+                        }
+                        else -> {
+                            // Default crisp turn left onto Nguyễn Huệ
+                            lineTo(-w * 0.05f, h * 0.36f)
+                        }
+                    }
+                }
+                // Darker blue casing + bright Google Maps route blue
+                drawPath(
+                    path = routePath,
+                    color = Color(0xFF1557C0),
+                    style = Stroke(width = w * 0.095f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = routePath,
+                    color = Color(0xFF1D7AFC),
+                    style = roadStroke
+                )
+
+                // Crisp white directional turn arrow floating right at the turn elbow
+                val arrowPath = Path().apply {
+                    when (maneuver) {
+                        ManeuverType.RIGHT, ManeuverType.SLIGHT_RIGHT, ManeuverType.SHARP_RIGHT -> {
+                            moveTo(w * 0.52f, h * 0.45f)
+                            lineTo(w * 0.52f, h * 0.36f)
+                            lineTo(w * 0.72f, h * 0.36f)
+                        }
+                        ManeuverType.STRAIGHT, ManeuverType.ARRIVED -> {
+                            moveTo(w * 0.52f, h * 0.45f)
+                            lineTo(w * 0.52f, h * 0.24f)
+                        }
+                        else -> {
+                            moveTo(w * 0.52f, h * 0.45f)
+                            lineTo(w * 0.52f, h * 0.36f)
+                            lineTo(w * 0.32f, h * 0.36f)
+                        }
+                    }
+                }
+                drawPath(
+                    path = arrowPath,
+                    color = Color.White,
+                    style = Stroke(width = w * 0.042f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+
+                // White triangle arrowhead at tip
+                val tipPath = Path().apply {
+                    when (maneuver) {
+                        ManeuverType.RIGHT, ManeuverType.SLIGHT_RIGHT, ManeuverType.SHARP_RIGHT -> {
+                            moveTo(w * 0.80f, h * 0.36f)
+                            lineTo(w * 0.68f, h * 0.315f)
+                            lineTo(w * 0.68f, h * 0.405f)
+                            close()
+                        }
+                        ManeuverType.STRAIGHT, ManeuverType.ARRIVED -> {
+                            moveTo(w * 0.52f, h * 0.19f)
+                            lineTo(w * 0.44f, h * 0.27f)
+                            lineTo(w * 0.60f, h * 0.27f)
+                            close()
+                        }
+                        else -> {
+                            moveTo(w * 0.24f, h * 0.36f)
+                            lineTo(w * 0.36f, h * 0.315f)
+                            lineTo(w * 0.36f, h * 0.405f)
+                            close()
+                        }
+                    }
+                }
+                drawPath(path = tipPath, color = Color.White)
+                drawPath(path = tipPath, color = Color(0xFF1557C0), style = Stroke(width = 2.5f))
+            }
+        }
+
+        // Top Clock / ETA Pill
+        if (headerText.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp),
+                shape = RoundedCornerShape(50),
+                color = Color(0x9E262629)
+            ) {
+                Text(
+                    text = headerText,
+                    color = Color.White,
+                    fontSize = (12.5f * fontScale).sp,
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Speed Limit (50) + Live Speed Badge (34 km/h) on top-left (matches Screenshot 2)
+        if (config.speedDisplay != SpeedDisplayOption.OFF) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 10.dp, top = 42.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                // Red-bordered speed limit sign
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .shadow(3.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(3.dp, Color(0xFFDC2626), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "50",
+                        color = Color(0xFF111827),
+                        fontSize = 13.sp,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Vivid blue speed bubble
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .shadow(4.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(BadgeBlue),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "34",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            lineHeight = 13.sp,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "km/h",
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 7.5.sp,
+                            lineHeight = 8.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        // Navigation Location Puck + Optional Camera Pill above bottom banner
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 86.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .shadow(4.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.5.dp, Color(0xFFCBD5E1), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Navigation,
+                    contentDescription = null,
+                    tint = BadgeBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            if (config.speedDisplay == SpeedDisplayOption.SPEED_AND_CAMERA) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF111114),
+                    border = BorderStroke(1.2.dp, Color(0xFFFACC15))
+                ) {
+                    Text(
+                        text = "Camera 350 m",
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom Translucent Dark Turn Instruction Overlay (matches Screenshot 2)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xD6181A1F),
+                            Color(0xF20D0F14)
+                        )
+                    )
+                )
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = bandManeuverIcon(maneuver),
+                        contentDescription = stringResource(R.string.cd_maneuver_arrow),
+                        tint = Color.White,
+                        modifier = Modifier.size((24f * fontScale).dp)
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(
+                        text = distanceText,
+                        color = Color.White,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = (18f * fontScale).sp,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = streetText,
+                    color = Color(0xFFE5E7EB),
+                    fontSize = (12.5f * fontScale).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextModeBandFace(
+    config: BandInterfaceConfig,
+    maneuver: ManeuverType,
+    distanceText: String,
+    streetText: String,
+    headerText: String
+) {
+    val fontScale = config.fontScale.scaleFactor
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF04060A))
+            .padding(horizontal = 12.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (headerText.isNotEmpty()) {
+            Text(
+                text = headerText,
+                color = Color(0xFF94A3B8),
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (12f * fontScale).sp,
+                maxLines = 1
+            )
+        } else {
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = bandManeuverIcon(maneuver),
+                contentDescription = stringResource(R.string.cd_maneuver_arrow),
+                tint = EmeraldGlow,
+                modifier = Modifier.size((62f * fontScale).dp)
+            )
+            Text(
+                text = distanceText,
+                color = Color.White,
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = (24f * fontScale).sp,
+                maxLines = 1
+            )
+            Text(
+                text = streetText,
+                color = Color(0xFFD1D5DB),
+                fontSize = (13f * fontScale).sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (config.speedDisplay != SpeedDisplayOption.OFF) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = BadgeBlue.copy(alpha = 0.22f)
+            ) {
+                Text(
+                    text = "34 km/h",
+                    color = Color(0xFF93C5FD),
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+private fun bandManeuverIcon(type: ManeuverType): ImageVector = when (type) {
+    ManeuverType.STRAIGHT -> Icons.Rounded.Navigation
+    ManeuverType.LEFT -> Icons.Rounded.TurnLeft
+    ManeuverType.RIGHT -> Icons.Rounded.TurnRight
+    ManeuverType.SLIGHT_LEFT -> Icons.Rounded.NorthWest
+    ManeuverType.SLIGHT_RIGHT -> Icons.Rounded.NorthEast
+    ManeuverType.SHARP_LEFT -> Icons.Rounded.TurnSharpLeft
+    ManeuverType.SHARP_RIGHT -> Icons.Rounded.TurnSharpRight
+    ManeuverType.U_TURN -> Icons.Rounded.UTurnLeft
+    ManeuverType.ROUNDABOUT -> Icons.Rounded.RoundaboutRight
+    ManeuverType.ARRIVED -> Icons.Rounded.Flag
+    ManeuverType.UNKNOWN -> Icons.AutoMirrored.Rounded.ArrowForward
+}

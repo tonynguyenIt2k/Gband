@@ -46,6 +46,72 @@ enum class DeliveryMode {
     MI_FITNESS_MIRROR
 }
 
+enum class AppThemeMode(val labelVi: String) {
+    SYSTEM("Theo hệ thống"),
+    DARK("Tối (AMOLED)"),
+    LIGHT("Sáng")
+}
+
+enum class BandDisplayMode(val labelVi: String) {
+    TEXT("Chữ"),
+    MAP("Bản đồ")
+}
+
+enum class MapQualityZoom(val labelVi: String, val zoomScale: Float) {
+    SHARP_NEAR("Sắc nét · Gần", 1.15f),
+    SHARP_MEDIUM("Sắc nét · Vừa", 1.0f),
+    ECO_FAR("Tiết kiệm · Xa", 0.85f)
+}
+
+enum class FontScaleOption(val labelVi: String, val scaleFactor: Float) {
+    SMALL("Nhỏ", 0.88f),
+    DEFAULT("Mặc định", 1.0f),
+    LARGE("Lớn", 1.14f)
+}
+
+enum class HeaderInfoOption(val labelVi: String) {
+    CLOCK("Giờ"),
+    ETA("Thời gian đến"),
+    CLOCK_AND_ETA("Giờ · ETA"),
+    HIDDEN("Ẩn")
+}
+
+enum class SpeedDisplayOption(val labelVi: String) {
+    SPEED_AND_CAMERA("Tốc độ · Camera"),
+    SPEED_ONLY("Chỉ tốc độ"),
+    OFF("Tắt")
+}
+
+enum class BrightnessOption(val labelVi: String, val dimOverlayAlpha: Float) {
+    FOLLOW_WATCH("Theo đồng hồ", 0f),
+    HIGH("Cao 100%", 0f),
+    MEDIUM("Vừa 70%", 0.14f),
+    NIGHT("Ban đêm 40%", 0.34f)
+}
+
+enum class VibrationDistanceOption(val labelVi: String, val thresholdMeters: Int) {
+    M100("Rung trước 100 m", 100),
+    M200("Rung trước 200 m", 200),
+    M300("Rung trước 300 m", 300),
+    OFF("Tắt rung", 0)
+}
+
+enum class WristOrientation(val labelVi: String, val rotationDegrees: Float) {
+    NORMAL("Thường", 0f),
+    ROTATED_180("Xoay 180°", 180f)
+}
+
+data class BandInterfaceConfig(
+    val displayMode: BandDisplayMode = BandDisplayMode.MAP,
+    val mapQualityZoom: MapQualityZoom = MapQualityZoom.SHARP_NEAR,
+    val fontScale: FontScaleOption = FontScaleOption.DEFAULT,
+    val headerInfo: HeaderInfoOption = HeaderInfoOption.CLOCK,
+    val speedDisplay: SpeedDisplayOption = SpeedDisplayOption.SPEED_AND_CAMERA,
+    val brightness: BrightnessOption = BrightnessOption.FOLLOW_WATCH,
+    val vibrationDistance: VibrationDistanceOption = VibrationDistanceOption.M200,
+    val wristOrientation: WristOrientation = WristOrientation.NORMAL
+)
+
 data class BleDeviceItem(
     val name: String,
     val address: String,
@@ -84,6 +150,7 @@ data class SyncLogEntry(
 
 data class BandNavPreferences(
     val deliveryMode: DeliveryMode = DeliveryMode.AUTO_HYBRID,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val stripDiacritics: Boolean = false,
     val vibrateOnTurn: Boolean = true,
     val autoReconnect: Boolean = true,
@@ -91,5 +158,6 @@ data class BandNavPreferences(
     val xiaomiFilterOnly: Boolean = true,
     val lastDeviceName: String? = null,
     val lastDeviceAddress: String? = null,
-    val savedPlaces: List<String> = emptyList()
+    val savedPlaces: List<String> = emptyList(),
+    val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig()
 )

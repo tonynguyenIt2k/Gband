@@ -3,9 +3,38 @@
     <string name="service_notification_listener_label">BandNav 11 — Đồng bộ Google Maps</string>
 
     <!-- Navigation tabs -->
+    <string name="nav_watch">Đồng hồ</string>
     <string name="nav_hub">Dẫn đường</string>
     <string name="nav_devices">Mi Band 11</string>
     <string name="nav_settings">Cài đặt</string>
+
+    <!-- Watch dashboard (Screenshot 1) -->
+    <string name="watch_title">Đồng hồ</string>
+    <string name="watch_bands_picker">Bands</string>
+    <string name="watch_action_card_desc">Tùy chỉnh bản đồ, tốc độ và đồng bộ chỉ dẫn Google Maps trực tiếp lên Mi Band 11.</string>
+    <string name="watch_customize_cta">Tùy chỉnh giao diện đồng hồ</string>
+    <string name="watch_connect_cta">Quét &amp; Kết nối Mi Band 11</string>
+    <string name="watch_stat_battery">Pin</string>
+    <string name="watch_stat_interface">Giao diện</string>
+    <string name="watch_stat_signal">Tín hiệu BLE</string>
+    <string name="watch_stat_firmware">Phần mềm</string>
+    <string name="watch_guide_title">Hướng dẫn kết nối</string>
+    <string name="watch_mi_fitness_footer">Mi Fitness không đồng bộ được? Vuốt tắt rồi mở lại Mi Fitness.</string>
+
+    <!-- Interface Customizer (Screenshot 2) -->
+    <string name="customizer_title">Tùy chỉnh giao diện</string>
+    <string name="customizer_tab_text">Chữ</string>
+    <string name="customizer_tab_map">Bản đồ</string>
+    <string name="customizer_opt_map">Bản đồ</string>
+    <string name="customizer_opt_size">Cỡ &amp; vị trí</string>
+    <string name="customizer_opt_info">Thông tin</string>
+    <string name="customizer_opt_speed">Tốc độ</string>
+    <string name="customizer_opt_brightness">Độ sáng</string>
+    <string name="customizer_opt_vibration">Rung</string>
+    <string name="customizer_opt_wrist">Tay đeo</string>
+    <string name="customizer_reset_defaults">Khôi phục mặc định</string>
+    <string name="cd_back">Quay lại</string>
+    <string name="cd_more_actions">Tùy chọn thiết bị</string>
 
     <!-- Hub screen -->
     <string name="hub_title">BandNav 11</string>

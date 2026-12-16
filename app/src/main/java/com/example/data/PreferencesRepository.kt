@@ -7,8 +7,18 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AppThemeMode
+import com.example.model.BandDisplayMode
+import com.example.model.BandInterfaceConfig
 import com.example.model.BandNavPreferences
+import com.example.model.BrightnessOption
 import com.example.model.DeliveryMode
+import com.example.model.FontScaleOption
+import com.example.model.HeaderInfoOption
+import com.example.model.MapQualityZoom
+import com.example.model.SpeedDisplayOption
+import com.example.model.VibrationDistanceOption
+import com.example.model.WristOrientation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,6 +30,7 @@ class PreferencesRepository(private val context: Context) {
 
     private object Keys {
         val DELIVERY_MODE = stringPreferencesKey("delivery_mode")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val STRIP_DIACRITICS = booleanPreferencesKey("strip_diacritics")
         val VIBRATE_ON_TURN = booleanPreferencesKey("vibrate_on_turn")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
@@ -28,20 +39,53 @@ class PreferencesRepository(private val context: Context) {
         val LAST_DEVICE_NAME = stringPreferencesKey("last_device_name")
         val LAST_DEVICE_ADDRESS = stringPreferencesKey("last_device_address")
         val SAVED_PLACES = stringPreferencesKey("saved_places")
+
+        // Watch interface customizer keys
+        val UI_DISPLAY_MODE = stringPreferencesKey("ui_display_mode")
+        val UI_MAP_ZOOM = stringPreferencesKey("ui_map_zoom")
+        val UI_FONT_SCALE = stringPreferencesKey("ui_font_scale")
+        val UI_HEADER_INFO = stringPreferencesKey("ui_header_info")
+        val UI_SPEED_DISPLAY = stringPreferencesKey("ui_speed_display")
+        val UI_BRIGHTNESS = stringPreferencesKey("ui_brightness")
+        val UI_VIBRATION_DISTANCE = stringPreferencesKey("ui_vibration_distance")
+        val UI_WRIST_ORIENTATION = stringPreferencesKey("ui_wrist_orientation")
     }
 
     val preferencesFlow: Flow<BandNavPreferences> = context.bandNavDataStore.data.map { prefs ->
-        val modeName = prefs[Keys.DELIVERY_MODE]
-        val deliveryMode = DeliveryMode.entries.firstOrNull { it.name == modeName }
+        val deliveryMode = DeliveryMode.entries.firstOrNull { it.name == prefs[Keys.DELIVERY_MODE] }
             ?: DeliveryMode.AUTO_HYBRID
+        val themeMode = AppThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] }
+            ?: AppThemeMode.SYSTEM
+
         val rawPlaces = prefs[Keys.SAVED_PLACES].orEmpty()
         val places = if (rawPlaces.isBlank()) {
             emptyList()
         } else {
             rawPlaces.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         }
+
+        val interfaceConfig = BandInterfaceConfig(
+            displayMode = BandDisplayMode.entries.firstOrNull { it.name == prefs[Keys.UI_DISPLAY_MODE] }
+                ?: BandDisplayMode.MAP,
+            mapQualityZoom = MapQualityZoom.entries.firstOrNull { it.name == prefs[Keys.UI_MAP_ZOOM] }
+                ?: MapQualityZoom.SHARP_NEAR,
+            fontScale = FontScaleOption.entries.firstOrNull { it.name == prefs[Keys.UI_FONT_SCALE] }
+                ?: FontScaleOption.DEFAULT,
+            headerInfo = HeaderInfoOption.entries.firstOrNull { it.name == prefs[Keys.UI_HEADER_INFO] }
+                ?: HeaderInfoOption.CLOCK,
+            speedDisplay = SpeedDisplayOption.entries.firstOrNull { it.name == prefs[Keys.UI_SPEED_DISPLAY] }
+                ?: SpeedDisplayOption.SPEED_AND_CAMERA,
+            brightness = BrightnessOption.entries.firstOrNull { it.name == prefs[Keys.UI_BRIGHTNESS] }
+                ?: BrightnessOption.FOLLOW_WATCH,
+            vibrationDistance = VibrationDistanceOption.entries.firstOrNull { it.name == prefs[Keys.UI_VIBRATION_DISTANCE] }
+                ?: VibrationDistanceOption.M200,
+            wristOrientation = WristOrientation.entries.firstOrNull { it.name == prefs[Keys.UI_WRIST_ORIENTATION] }
+                ?: WristOrientation.NORMAL
+        )
+
         BandNavPreferences(
             deliveryMode = deliveryMode,
+            themeMode = themeMode,
             stripDiacritics = prefs[Keys.STRIP_DIACRITICS] ?: false,
             vibrateOnTurn = prefs[Keys.VIBRATE_ON_TURN] ?: true,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
@@ -49,12 +93,17 @@ class PreferencesRepository(private val context: Context) {
             xiaomiFilterOnly = prefs[Keys.XIAOMI_FILTER_ONLY] ?: true,
             lastDeviceName = prefs[Keys.LAST_DEVICE_NAME],
             lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS],
-            savedPlaces = places
+            savedPlaces = places,
+            interfaceConfig = interfaceConfig
         )
     }
 
     suspend fun setDeliveryMode(mode: DeliveryMode) {
         context.bandNavDataStore.edit { it[Keys.DELIVERY_MODE] = mode.name }
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.bandNavDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setStripDiacritics(enabled: Boolean) {
@@ -75,6 +124,56 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setXiaomiFilterOnly(enabled: Boolean) {
         context.bandNavDataStore.edit { it[Keys.XIAOMI_FILTER_ONLY] = enabled }
+    }
+
+    suspend fun setDisplayMode(mode: BandDisplayMode) {
+        context.bandNavDataStore.edit { it[Keys.UI_DISPLAY_MODE] = mode.name }
+    }
+
+    suspend fun setMapQualityZoom(option: MapQualityZoom) {
+        context.bandNavDataStore.edit { it[Keys.UI_MAP_ZOOM] = option.name }
+    }
+
+    suspend fun setFontScale(option: FontScaleOption) {
+        context.bandNavDataStore.edit { it[Keys.UI_FONT_SCALE] = option.name }
+    }
+
+    suspend fun setHeaderInfo(option: HeaderInfoOption) {
+        context.bandNavDataStore.edit { it[Keys.UI_HEADER_INFO] = option.name }
+    }
+
+    suspend fun setSpeedDisplay(option: SpeedDisplayOption) {
+        context.bandNavDataStore.edit { it[Keys.UI_SPEED_DISPLAY] = option.name }
+    }
+
+    suspend fun setBrightness(option: BrightnessOption) {
+        context.bandNavDataStore.edit { it[Keys.UI_BRIGHTNESS] = option.name }
+    }
+
+    suspend fun setVibrationDistance(option: VibrationDistanceOption) {
+        context.bandNavDataStore.edit {
+            it[Keys.UI_VIBRATION_DISTANCE] = option.name
+            it[Keys.VIBRATE_ON_TURN] = option != VibrationDistanceOption.OFF
+        }
+    }
+
+    suspend fun setWristOrientation(option: WristOrientation) {
+        context.bandNavDataStore.edit { it[Keys.UI_WRIST_ORIENTATION] = option.name }
+    }
+
+    suspend fun resetInterfaceConfig() {
+        val defaults = BandInterfaceConfig()
+        context.bandNavDataStore.edit {
+            it[Keys.UI_DISPLAY_MODE] = defaults.displayMode.name
+            it[Keys.UI_MAP_ZOOM] = defaults.mapQualityZoom.name
+            it[Keys.UI_FONT_SCALE] = defaults.fontScale.name
+            it[Keys.UI_HEADER_INFO] = defaults.headerInfo.name
+            it[Keys.UI_SPEED_DISPLAY] = defaults.speedDisplay.name
+            it[Keys.UI_BRIGHTNESS] = defaults.brightness.name
+            it[Keys.UI_VIBRATION_DISTANCE] = defaults.vibrationDistance.name
+            it[Keys.UI_WRIST_ORIENTATION] = defaults.wristOrientation.name
+            it[Keys.VIBRATE_ON_TURN] = true
+        }
     }
 
     suspend fun saveLastDevice(name: String, address: String) {

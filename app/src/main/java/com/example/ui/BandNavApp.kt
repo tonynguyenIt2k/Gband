@@ -1,44 +1,65 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.os.Build
+import androidx.core.view.WindowCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Navigation
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material.icons.rounded.Navigation
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,15 +70,19 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
-import com.example.ui.screens.DevicesScreen
+import com.example.model.AppThemeMode
+import com.example.ui.screens.InterfaceCustomizerScreen
 import com.example.ui.screens.NavigationHubScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.WatchDashboardScreen
+import com.example.ui.theme.BandNavTheme
 import com.example.util.MapsIntentHelper
 import kotlinx.coroutines.launch
 
 object BandNavRoutes {
+    const val WATCH = "watch"
+    const val CUSTOMIZER = "customizer"
     const val HUB = "hub"
-    const val DEVICES = "devices"
     const val SETTINGS = "settings"
 }
 
@@ -71,6 +96,13 @@ private data class NavDestinationItem(
 
 private val topLevelDestinations = listOf(
     NavDestinationItem(
+        route = BandNavRoutes.WATCH,
+        labelRes = R.string.nav_watch,
+        selectedIcon = Icons.Rounded.Watch,
+        unselectedIcon = Icons.Outlined.Watch,
+        testTag = "nav_tab_watch"
+    ),
+    NavDestinationItem(
         route = BandNavRoutes.HUB,
         labelRes = R.string.nav_hub,
         selectedIcon = Icons.Rounded.Navigation,
@@ -78,17 +110,10 @@ private val topLevelDestinations = listOf(
         testTag = "nav_tab_hub"
     ),
     NavDestinationItem(
-        route = BandNavRoutes.DEVICES,
-        labelRes = R.string.nav_devices,
-        selectedIcon = Icons.Rounded.Watch,
-        unselectedIcon = Icons.Outlined.Watch,
-        testTag = "nav_tab_devices"
-    ),
-    NavDestinationItem(
         route = BandNavRoutes.SETTINGS,
         labelRes = R.string.nav_settings,
-        selectedIcon = Icons.Rounded.Tune,
-        unselectedIcon = Icons.Outlined.Tune,
+        selectedIcon = Icons.Rounded.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
         testTag = "nav_tab_settings"
     )
 )
@@ -101,9 +126,25 @@ fun BandNavApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: BandNavRoutes.HUB
+    val currentRoute = backStackEntry?.destination?.route ?: BandNavRoutes.WATCH
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val isDarkTheme = when (uiState.preferences.themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            insetsController.isAppearanceLightStatusBars = !isDarkTheme
+            insetsController.isAppearanceLightNavigationBars = !isDarkTheme
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshSystemStatus()
@@ -181,158 +222,277 @@ fun BandNavApp(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavigationRail = maxWidth >= 600.dp
+    BandNavTheme(darkTheme = isDarkTheme) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            val useNavigationRail = maxWidth >= 600.dp
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            bottomBar = {
-                if (!useNavigationRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        topLevelDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateToTab(dest.route) },
-                                modifier = Modifier.testTag(dest.testTag),
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = if (useNavigationRail) 12.dp else 88.dp)
+                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .statusBarsPadding()
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (useNavigationRail) {
+                            NavigationRail(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                topLevelDestinations.forEach { dest ->
+                                    val selected = isDestinationSelected(currentRoute, dest.route)
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { navigateToTab(dest.route) },
+                                        modifier = Modifier.testTag(dest.testTag),
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = stringResource(dest.labelRes)
+                                            )
+                                        },
+                                        label = { Text(stringResource(dest.labelRes)) }
                                     )
-                                },
-                                label = { Text(stringResource(dest.labelRes)) }
-                            )
+                                }
+                            }
                         }
+
+                        NavHost(
+                            navController = navController,
+                            startDestination = BandNavRoutes.WATCH,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            composable(BandNavRoutes.WATCH) {
+                                WatchDashboardScreen(
+                                    uiState = uiState,
+                                    onOpenCustomizer = {
+                                        navController.navigate(BandNavRoutes.CUSTOMIZER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onToggleScan = {
+                                        if (uiState.isScanning) {
+                                            viewModel.stopBleScan()
+                                        } else {
+                                            val started = viewModel.startBleScan()
+                                            if (!started) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Kiểm tra Bluetooth và quyền quét BLE")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onToggleXiaomiFilter = viewModel::setXiaomiFilterOnly,
+                                    onConnectDevice = viewModel::connectToDevice,
+                                    onDisconnectDevice = viewModel::disconnectDevice,
+                                    onVibrateTest = {
+                                        viewModel.vibrateBandTest()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã gửi tín hiệu rung thử tới vòng tay")
+                                        }
+                                    },
+                                    onSendTestStep = {
+                                        viewModel.sendTestNavigationStep()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã gửi mẫu chỉ dẫn lên Mi Band 11")
+                                        }
+                                    },
+                                    onRequestBlePermissions = ::requestBlePermissions,
+                                    onRequestEnableBluetooth = ::requestEnableBluetooth,
+                                    onOpenNotificationAccess = {
+                                        MapsIntentHelper.openNotificationListenerSettings(context)
+                                    },
+                                    onOpenMiFitness = {
+                                        val opened = MapsIntentHelper.openMiFitnessApp(context)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Chưa cài đặt Mi Fitness trên thiết bị")
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(BandNavRoutes.CUSTOMIZER) {
+                                InterfaceCustomizerScreen(
+                                    uiState = uiState,
+                                    onBack = { navController.popBackStack() },
+                                    onSelectDisplayMode = viewModel::setDisplayMode,
+                                    onSelectMapQualityZoom = viewModel::setMapQualityZoom,
+                                    onSelectFontScale = viewModel::setFontScale,
+                                    onSelectHeaderInfo = viewModel::setHeaderInfo,
+                                    onSelectSpeedDisplay = viewModel::setSpeedDisplay,
+                                    onSelectBrightness = viewModel::setBrightness,
+                                    onSelectVibrationDistance = viewModel::setVibrationDistance,
+                                    onSelectWristOrientation = viewModel::setWristOrientation,
+                                    onResetDefaults = {
+                                        viewModel.resetInterfaceConfig()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã khôi phục giao diện mặc định")
+                                        }
+                                    }
+                                )
+                            }
+
+                            composable(BandNavRoutes.HUB) {
+                                NavigationHubScreen(
+                                    uiState = uiState,
+                                    onDestinationChange = viewModel::updateDestinationInput,
+                                    onSelectTravelMode = viewModel::selectTravelMode,
+                                    onStartGoogleMaps = { destOverride ->
+                                        val ok = viewModel.startGoogleMaps(destOverride)
+                                        if (!ok) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở Google Maps trên thiết bị này")
+                                            }
+                                        }
+                                    },
+                                    onSaveDestination = {
+                                        viewModel.saveCurrentDestination()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã lưu điểm đến nhanh")
+                                        }
+                                    },
+                                    onRemoveSavedPlace = viewModel::removeSavedPlace,
+                                    onSendTestToBand = {
+                                        viewModel.sendTestNavigationStep()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã gửi mẫu chỉ dẫn lên Mi Band 11")
+                                        }
+                                    },
+                                    onOpenCustomizer = {
+                                        navController.navigate(BandNavRoutes.CUSTOMIZER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenWatchTab = { navigateToTab(BandNavRoutes.WATCH) },
+                                    onRequestBlePermissions = ::requestBlePermissions,
+                                    onRequestEnableBluetooth = ::requestEnableBluetooth,
+                                    onOpenNotificationAccess = {
+                                        MapsIntentHelper.openNotificationListenerSettings(context)
+                                    },
+                                    onRequestPostNotificationPermission = ::requestPostNotificationPermission
+                                )
+                            }
+
+                            composable(BandNavRoutes.SETTINGS) {
+                                SettingsScreen(
+                                    uiState = uiState,
+                                    onSelectThemeMode = viewModel::setThemeMode,
+                                    onSelectDeliveryMode = viewModel::setDeliveryMode,
+                                    onToggleStripDiacritics = viewModel::setStripDiacritics,
+                                    onToggleVibrateOnTurn = viewModel::setVibrateOnTurn,
+                                    onToggleAutoReconnect = viewModel::setAutoReconnect,
+                                    onToggleForegroundBridge = viewModel::setForegroundBridge,
+                                    onOpenMiFitness = {
+                                        val opened = MapsIntentHelper.openMiFitnessApp(context)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Chưa cài đặt Mi Fitness trên thiết bị")
+                                            }
+                                        }
+                                    },
+                                    onClearLogs = viewModel::clearLogs
+                                )
+                            }
+                        }
+                    }
+
+                    // Floating Capsule Bottom Navigation Bar (matches Screenshots 1 & 2)
+                    if (!useNavigationRail) {
+                        FloatingPillBottomBar(
+                            currentRoute = currentRoute,
+                            onSelectTab = ::navigateToTab,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 24.dp, vertical = 10.dp)
+                        )
                     }
                 }
             }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useNavigationRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        topLevelDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateToTab(dest.route) },
-                                modifier = Modifier.testTag(dest.testTag),
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(dest.labelRes)) }
-                            )
-                        }
-                    }
+        }
+    }
+}
+
+private fun isDestinationSelected(currentRoute: String, tabRoute: String): Boolean {
+    return currentRoute == tabRoute ||
+        (tabRoute == BandNavRoutes.WATCH && currentRoute == BandNavRoutes.CUSTOMIZER)
+}
+
+@Composable
+private fun FloatingPillBottomBar(
+    currentRoute: String,
+    onSelectTab: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .widthIn(max = 360.dp)
+            .shadow(12.dp, RoundedCornerShape(50), clip = false),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            topLevelDestinations.forEach { dest ->
+                val selected = isDestinationSelected(currentRoute, dest.route)
+                val pillColor = if (selected) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    Color.Transparent
+                }
+                val contentColor = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = BandNavRoutes.HUB,
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(pillColor)
+                        .clickable { onSelectTab(dest.route) }
+                        .testTag(dest.testTag),
+                    contentAlignment = Alignment.Center
                 ) {
-                    composable(BandNavRoutes.HUB) {
-                        NavigationHubScreen(
-                            uiState = uiState,
-                            onDestinationChange = viewModel::updateDestinationInput,
-                            onSelectTravelMode = viewModel::selectTravelMode,
-                            onStartGoogleMaps = { destOverride ->
-                                val ok = viewModel.startGoogleMaps(destOverride)
-                                if (!ok) {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Không thể mở Google Maps trên thiết bị này")
-                                    }
-                                }
-                            },
-                            onSaveDestination = {
-                                viewModel.saveCurrentDestination()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Đã lưu điểm đến nhanh")
-                                }
-                            },
-                            onRemoveSavedPlace = viewModel::removeSavedPlace,
-                            onSendTestToBand = {
-                                viewModel.sendTestNavigationStep()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Đã gửi mẫu chỉ dẫn lên Mi Band 11")
-                                }
-                            },
-                            onOpenDevicesTab = { navigateToTab(BandNavRoutes.DEVICES) },
-                            onRequestBlePermissions = ::requestBlePermissions,
-                            onRequestEnableBluetooth = ::requestEnableBluetooth,
-                            onOpenNotificationAccess = {
-                                MapsIntentHelper.openNotificationListenerSettings(context)
-                            },
-                            onRequestPostNotificationPermission = ::requestPostNotificationPermission
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                            contentDescription = stringResource(dest.labelRes),
+                            tint = contentColor,
+                            modifier = Modifier.size(22.dp)
                         )
-                    }
-
-                    composable(BandNavRoutes.DEVICES) {
-                        DevicesScreen(
-                            uiState = uiState,
-                            onToggleScan = {
-                                if (uiState.isScanning) {
-                                    viewModel.stopBleScan()
-                                } else {
-                                    val started = viewModel.startBleScan()
-                                    if (!started) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Kiểm tra Bluetooth và quyền quét BLE")
-                                        }
-                                    }
-                                }
-                            },
-                            onToggleXiaomiFilter = viewModel::setXiaomiFilterOnly,
-                            onConnectDevice = viewModel::connectToDevice,
-                            onDisconnectDevice = viewModel::disconnectDevice,
-                            onVibrateTest = {
-                                viewModel.vibrateBandTest()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Đã gửi tín hiệu rung thử tới vòng tay")
-                                }
-                            },
-                            onSendTestStep = {
-                                viewModel.sendTestNavigationStep()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Đã gửi chỉ dẫn thử lên Mi Band 11")
-                                }
-                            },
-                            onRequestBlePermissions = ::requestBlePermissions,
-                            onRequestEnableBluetooth = ::requestEnableBluetooth
-                        )
-                    }
-
-                    composable(BandNavRoutes.SETTINGS) {
-                        SettingsScreen(
-                            uiState = uiState,
-                            onSelectDeliveryMode = viewModel::setDeliveryMode,
-                            onToggleStripDiacritics = viewModel::setStripDiacritics,
-                            onToggleVibrateOnTurn = viewModel::setVibrateOnTurn,
-                            onToggleAutoReconnect = viewModel::setAutoReconnect,
-                            onToggleForegroundBridge = viewModel::setForegroundBridge,
-                            onOpenMiFitness = {
-                                val opened = MapsIntentHelper.openMiFitnessApp(context)
-                                if (!opened) {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Chưa cài đặt Mi Fitness trên thiết bị")
-                                    }
-                                }
-                            },
-                            onClearLogs = viewModel::clearLogs
+                        Text(
+                            text = stringResource(dest.labelRes),
+                            color = contentColor,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
                 }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -44,6 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -55,14 +58,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.BleConnectionState
 import com.example.model.TravelMode
 import com.example.ui.BandNavUiState
-import com.example.ui.components.MiBandPillPreviewCard
+import com.example.ui.components.MiBandMapPillCanvas
+import com.example.ui.theme.BadgeGreen
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.MapsNotificationParser
 
 @Composable
 fun NavigationHubScreen(
@@ -73,7 +81,8 @@ fun NavigationHubScreen(
     onSaveDestination: () -> Unit,
     onRemoveSavedPlace: (String) -> Unit,
     onSendTestToBand: () -> Unit,
-    onOpenDevicesTab: () -> Unit,
+    onOpenCustomizer: () -> Unit,
+    onOpenWatchTab: () -> Unit,
     onRequestBlePermissions: () -> Unit,
     onRequestEnableBluetooth: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
@@ -82,16 +91,18 @@ fun NavigationHubScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 108.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Column(
-                modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header with live Mi Band 11 status pill
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -99,8 +110,11 @@ fun NavigationHubScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.hub_title),
-                            style = MaterialTheme.typography.headlineMedium,
+                            text = stringResource(R.string.nav_hub),
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
@@ -112,15 +126,14 @@ fun NavigationHubScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     BandConnectionPill(
                         connectionState = uiState.connectionState,
-                        onClick = onOpenDevicesTab
+                        onClick = onOpenWatchTab
                     )
                 }
 
-                // Live Mi Band 11 AMOLED Preview Card
-                MiBandPillPreviewCard(
-                    navigationStep = uiState.currentNavigation,
-                    connectionState = uiState.connectionState,
-                    stripDiacritics = uiState.preferences.stripDiacritics
+                // Live Customized Mi Band 11 Map/Text Preview Card
+                LiveBandNavPreviewCard(
+                    uiState = uiState,
+                    onOpenCustomizer = onOpenCustomizer
                 )
 
                 // Quick Google Maps Destination Card
@@ -150,6 +163,115 @@ fun NavigationHubScreen(
 }
 
 @Composable
+private fun LiveBandNavPreviewCard(
+    uiState: BandNavUiState,
+    onOpenCustomizer: () -> Unit
+) {
+    val navStep = uiState.currentNavigation
+    val formattedPair = if (navStep.isActive) {
+        MapsNotificationParser.formatForBand(navStep, uiState.preferences.stripDiacritics)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier.width(122.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                MiBandMapPillCanvas(
+                    config = uiState.preferences.interfaceConfig,
+                    navigationStep = navStep,
+                    stripDiacritics = uiState.preferences.stripDiacritics,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (navStep.isActive) {
+                        BadgeGreen.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    }
+                ) {
+                    Text(
+                        text = if (navStep.isActive) {
+                            if (navStep.isTestPayload) "MẪU ĐỒNG BỘ THỬ" else "GOOGLE MAPS LIVE"
+                        } else {
+                            "CHẾ ĐỘ ${uiState.preferences.interfaceConfig.displayMode.labelVi.uppercase()}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (navStep.isActive) BadgeGreen else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                Text(
+                    text = if (navStep.isActive) {
+                        navStep.maneuver.vietnameseLabel
+                    } else {
+                        stringResource(R.string.hub_waiting_maps)
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = if (formattedPair != null) {
+                        "${formattedPair.first} • ${formattedPair.second}"
+                    } else {
+                        stringResource(R.string.hub_waiting_maps_hint)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                OutlinedButton(
+                    onClick = onOpenCustomizer,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("hub_open_customizer_button"),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.customizer_title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BandConnectionPill(
     connectionState: BleConnectionState,
     onClick: () -> Unit
@@ -164,28 +286,24 @@ private fun BandConnectionPill(
             .testTag("band_status_pill"),
         shape = RoundedCornerShape(50),
         color = when {
-            isConnected -> MaterialTheme.colorScheme.primaryContainer
-            isConnecting -> MaterialTheme.colorScheme.tertiaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            isConnected -> BadgeGreen.copy(alpha = 0.16f)
+            isConnecting -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surface
         },
         border = BorderStroke(
             width = 1.dp,
-            color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = if (isConnected) BadgeGreen else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = if (isConnected) Icons.Rounded.BluetoothConnected else Icons.Rounded.Watch,
                 contentDescription = null,
-                tint = if (isConnected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                tint = if (isConnected) BadgeGreen else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -195,11 +313,7 @@ private fun BandConnectionPill(
                     BleConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (isConnected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -221,9 +335,8 @@ private fun QuickMapsLaunchCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
@@ -274,7 +387,7 @@ private fun QuickMapsLaunchCard(
                         )
                     },
                     singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { onStartGoogleMaps(null) }),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -300,7 +413,6 @@ private fun QuickMapsLaunchCard(
                 }
             }
 
-            // Travel mode chips (Xe máy, Ô tô, Đi bộ, Xe đạp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -330,7 +442,6 @@ private fun QuickMapsLaunchCard(
                 }
             }
 
-            // Action Buttons: Launch Google Maps + Test Push to Mi Band
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -341,7 +452,7 @@ private fun QuickMapsLaunchCard(
                         .weight(1.15f)
                         .height(50.dp)
                         .testTag("launch_maps_button"),
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -366,7 +477,7 @@ private fun QuickMapsLaunchCard(
                         .weight(1f)
                         .height(50.dp)
                         .testTag("test_push_band_button"),
-                    shape = MaterialTheme.shapes.medium
+                    shape = RoundedCornerShape(50)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -382,7 +493,6 @@ private fun QuickMapsLaunchCard(
                 }
             }
 
-            // Saved quick places
             if (savedPlaces.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(
@@ -450,9 +560,8 @@ private fun SystemReadinessCard(
     val readiness = uiState.readiness
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
@@ -549,7 +658,7 @@ private fun ReadinessRow(
             Icon(
                 imageVector = if (isOk) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
                 contentDescription = null,
-                tint = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                tint = if (isOk) BadgeGreen else MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(20.dp)
             )
             Column {
@@ -561,7 +670,7 @@ private fun ReadinessRow(
                 Text(
                     text = if (isOk) okLabel else stringResource(R.string.status_permission_needed),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                    color = if (isOk) BadgeGreen else MaterialTheme.colorScheme.secondary
                 )
             }
         }

@@ -127,8 +127,8 @@ fun WatchSetupWizardContent(
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        // Interactive 4-Step Progress Strip
-        val stepLabels = listOf("1. Quyền", "2. Band 11", "3. Cài .rpk", "4. Chạy thử")
+        // Interactive 4-Step Progress Strip (concise labels so none truncate)
+        val stepLabels = listOf("1. Quyền", "2. Band", "3. Cài", "4. Thử")
         val doneFlags = listOf(step1Done, step2Done, step3Done, uiState.latestRenderedFrame != null)
 
         Row(
@@ -225,31 +225,108 @@ fun WatchSetupWizardContent(
             1 -> {
                 // STEP 2: Scan & Connect Xiaomi Smart Band 11
                 val conn = uiState.connectionState
-                if (conn is BleConnectionState.Connected) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = BadgeGreen.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, BadgeGreen)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                when (conn) {
+                    is BleConnectionState.Connected -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = BadgeGreen.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, BadgeGreen)
                         ) {
-                            Icon(Icons.Rounded.BluetoothConnected, contentDescription = null, tint = BadgeGreen)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Đã kết nối: ${conn.deviceName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.BluetoothConnected, contentDescription = null, tint = BadgeGreen)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Đã kết nối: ${conn.deviceName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${conn.address} • ${conn.servicesCount} dịch vụ GATT",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    is BleConnectionState.Connecting -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    text = "${conn.address} • ${conn.servicesCount} dịch vụ GATT",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Đang kết nối tới ${conn.deviceName}…",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Đưa vòng tay sát điện thoại và giữ màn hình Band sáng.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    BleConnectionState.Disconnected -> {
+                        if (!uiState.lastBleError.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = uiState.lastBleError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onOpenMiFitness,
+                                        modifier = Modifier.height(48.dp),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text("Mở Mi Fitness kiểm tra")
+                                    }
+                                }
                             }
                         }
                     }
@@ -303,11 +380,24 @@ fun WatchSetupWizardContent(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         devices.take(5).forEach { device ->
+                            val isConnectingThis = conn is BleConnectionState.Connecting && conn.address == device.address
+                            val isConnectedThis = conn is BleConnectionState.Connected && conn.address == device.address
                             Surface(
-                                onClick = { onConnectDevice(device) },
+                                onClick = { if (!isConnectingThis) onConnectDevice(device) },
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                color = if (isConnectedThis) {
+                                    BadgeGreen.copy(alpha = 0.12f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    width = if (isConnectedThis || isConnectingThis) 1.5.dp else 1.dp,
+                                    color = when {
+                                        isConnectedThis -> BadgeGreen
+                                        isConnectingThis -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -339,7 +429,23 @@ fun WatchSetupWizardContent(
                                             )
                                         }
                                     }
-                                    Text("Kết nối", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    when {
+                                        isConnectingThis -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                Text("Đang nối…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                        }
+                                        isConnectedThis -> {
+                                            Text("Đã nối", style = MaterialTheme.typography.labelLarge, color = BadgeGreen)
+                                        }
+                                        else -> {
+                                            Text("Kết nối", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
                                 }
                             }
                         }

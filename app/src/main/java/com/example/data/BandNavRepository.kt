@@ -66,6 +66,7 @@ class BandNavRepository(private val appContext: Context) {
     val bundledRpkInfo: BundledRpkInfo = velaInstaller.inspectBundledRpk()
 
     val connectionState: StateFlow<BleConnectionState> = bleManager.connectionState
+    val lastBleError: StateFlow<String?> = bleManager.lastConnectionError
     val scannedDevices: StateFlow<List<BleDeviceItem>> = bleManager.scannedDevices
     val bondedDevices: StateFlow<List<BleDeviceItem>> = bleManager.bondedDevices
     val isScanning: StateFlow<Boolean> = bleManager.isScanning

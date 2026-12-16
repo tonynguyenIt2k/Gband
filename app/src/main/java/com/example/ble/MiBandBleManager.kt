@@ -57,6 +57,7 @@ class MiBandBleManager(
         val CHAR_XIAOMI_OTA_DATA: UUID = UUID.fromString("00001532-0000-3512-2118-0009af100700")
 
         private const val SCAN_TIMEOUT_MS = 15_000L
+        private const val CONNECT_TIMEOUT_MS = 10_000L
         private const val RSSI_POLL_INTERVAL_MS = 6_000L
     }
 
@@ -73,6 +74,9 @@ class MiBandBleManager(
     private var firmwareChar: BluetoothGattCharacteristic? = null
     private var connectedDeviceName: String = ""
     private var connectedDeviceAddress: String = ""
+    private var connectAttemptIndex: Int = 0
+    private var pendingConnectRunnable: Runnable? = null
+    private var connectTimeoutRunnable: Runnable? = null
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -85,6 +89,9 @@ class MiBandBleManager(
 
     private val _connectionState = MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
+
+    private val _lastConnectionError = MutableStateFlow<String?>(null)
+    val lastConnectionError: StateFlow<String?> = _lastConnectionError.asStateFlow()
 
     private val discoveredMap = LinkedHashMap<String, BleDeviceItem>()
 
@@ -141,18 +148,45 @@ class MiBandBleManager(
             return
         }
         try {
-            val list = adapter.bondedDevices.orEmpty().mapNotNull { device ->
-                val address = device.address ?: return@mapNotNull null
+            val combined = LinkedHashMap<String, BleDeviceItem>()
+
+            // 1. Include BLE devices already connected at the OS GATT layer (e.g., Mi Band 11 via Mi Fitness)
+            val osConnected = try {
+                bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            osConnected.forEach { device ->
+                val address = device.address ?: return@forEach
+                val name = device.name?.takeIf { it.isNotBlank() } ?: "Thiết bị BLE ($address)"
+                combined[address] = BleDeviceItem(
+                    name = name,
+                    address = address,
+                    rssi = -40,
+                    isXiaomiLikely = isLikelyXiaomiBand(name, emptyList()),
+                    isBonded = true
+                )
+            }
+
+            // 2. Include paired/bonded system Bluetooth devices
+            adapter.bondedDevices.orEmpty().forEach { device ->
+                val address = device.address ?: return@forEach
+                if (combined.containsKey(address)) return@forEach
                 val name = device.name?.takeIf { it.isNotBlank() } ?: "Thiết bị Bluetooth"
-                BleDeviceItem(
+                combined[address] = BleDeviceItem(
                     name = name,
                     address = address,
                     rssi = 0,
                     isXiaomiLikely = isLikelyXiaomiBand(name, emptyList()),
                     isBonded = true
                 )
-            }.sortedByDescending { it.isXiaomiLikely }
-            _bondedDevices.value = list
+            }
+
+            _bondedDevices.value = combined.values.sortedWith(
+                compareByDescending<BleDeviceItem> { it.isXiaomiLikely }
+                    .thenByDescending { it.rssi != 0 }
+                    .thenBy { it.name }
+            )
         } catch (_: SecurityException) {
             _bondedDevices.value = emptyList()
         }
@@ -259,12 +293,19 @@ class MiBandBleManager(
 
     private fun isLikelyXiaomiBand(name: String, serviceUuids: List<UUID>): Boolean {
         val lower = name.lowercase(Locale.ROOT)
-        val nameHints = listOf(
-            "xiaomi", "mi band", "mi smart band", "smart band",
-            "band 11", "band 10", "band 9", "band 8", "band 7",
-            "redmi band", "amazfit", "miband"
+        // Exclude speakers, headphones, and TVs that share the Xiaomi brand name
+        val audioExclusions = listOf(
+            "sound", "speaker", "buds", "airdots", "earbuds",
+            "headphone", "headset", "tv", "soundbar", "boom"
         )
-        if (nameHints.any { lower.contains(it) }) return true
+        if (audioExclusions.any { lower.contains(it) }) return false
+
+        val bandHints = listOf(
+            "smart band", "mi band", "mi smart band", "miband",
+            "band 11", "band 10", "band 9", "band 8", "band 7",
+            "redmi band", "xiaomi watch", "redmi watch", "amazfit"
+        )
+        if (bandHints.any { lower.contains(it) }) return true
         if (serviceUuids.any { it == SERVICE_XIAOMI_FEE0 || it == SERVICE_XIAOMI_FE95 }) return true
         return false
     }
@@ -273,36 +314,147 @@ class MiBandBleManager(
     fun connect(address: String, displayName: String, autoReconnect: Boolean): Boolean {
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
-            onLog("BLE", "Hãy bật Bluetooth trước khi kết nối", false)
+            val msg = "Hãy bật Bluetooth trước khi kết nối"
+            _lastConnectionError.value = msg
+            onLog("BLE", msg, false)
             return false
         }
         if (!hasConnectPermission()) {
-            onLog("BLE", "Chưa có quyền BLUETOOTH_CONNECT", false)
+            val msg = "Chưa cấp quyền BLUETOOTH_CONNECT"
+            _lastConnectionError.value = msg
+            onLog("BLE", msg, false)
             return false
         }
 
         stopScan()
         disconnectInternal(logEvent = false)
 
-        return try {
-            val remoteDevice = adapter.getRemoteDevice(address)
-            connectedDeviceName = displayName
-            connectedDeviceAddress = address
-            _connectionState.value = BleConnectionState.Connecting(displayName, address)
-            onLog("BLE", "Đang kết nối GATT tới $displayName ($address)…", true)
+        _lastConnectionError.value = null
+        connectedDeviceName = displayName
+        connectedDeviceAddress = address
+        connectAttemptIndex = 0
+        _connectionState.value = BleConnectionState.Connecting(displayName, address)
+        onLog("BLE", "Đang kết nối trực tiếp GATT tới $displayName ($address)…", true)
 
-            activeGatt = remoteDevice.connectGatt(
-                context,
-                autoReconnect,
-                gattCallback,
-                BluetoothDevice.TRANSPORT_LE
+        // Delay 150ms after stopScan/close so Android BLE stack avoids GATT 133 race
+        val startRunnable = Runnable {
+            openGattAttempt(
+                address = address,
+                displayName = displayName,
+                useAutoConnect = false
             )
-            true
+        }
+        pendingConnectRunnable = startRunnable
+        mainHandler.postDelayed(startRunnable, 150L)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openGattAttempt(address: String, displayName: String, useAutoConnect: Boolean) {
+        val adapter = bluetoothAdapter ?: return
+        if (!hasConnectPermission() || !adapter.isEnabled) return
+
+        cancelConnectTimers()
+        try {
+            activeGatt?.disconnect()
+            activeGatt?.close()
+        } catch (_: Exception) {
+            // Safe close
+        }
+        activeGatt = null
+
+        try {
+            val remoteDevice = adapter.getRemoteDevice(address)
+            activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                remoteDevice.connectGatt(
+                    context,
+                    useAutoConnect,
+                    gattCallback,
+                    BluetoothDevice.TRANSPORT_LE,
+                    BluetoothDevice.PHY_LE_1M_MASK
+                )
+            } else {
+                remoteDevice.connectGatt(
+                    context,
+                    useAutoConnect,
+                    gattCallback,
+                    BluetoothDevice.TRANSPORT_LE
+                )
+            }
+
+            if (activeGatt == null) {
+                handleConnectFailure(address, displayName, statusCode = -1, timedOut = false)
+                return
+            }
+
+            val watchdog = Runnable {
+                if (_connectionState.value is BleConnectionState.Connecting) {
+                    handleConnectFailure(address, displayName, statusCode = 8, timedOut = true)
+                }
+            }
+            connectTimeoutRunnable = watchdog
+            mainHandler.postDelayed(watchdog, CONNECT_TIMEOUT_MS)
         } catch (e: Exception) {
             _connectionState.value = BleConnectionState.Disconnected
-            onLog("BLE", "Kết nối thất bại: ${e.message}", false)
-            false
+            val msg = "Kết nối thất bại: ${e.message ?: "Lỗi BLE"}"
+            _lastConnectionError.value = msg
+            onLog("BLE", msg, false)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleConnectFailure(
+        address: String,
+        displayName: String,
+        statusCode: Int,
+        timedOut: Boolean
+    ) {
+        cancelConnectTimers()
+        try {
+            if (hasConnectPermission()) {
+                activeGatt?.disconnect()
+                activeGatt?.close()
+            }
+        } catch (_: Exception) {
+            // Safe cleanup
+        }
+        activeGatt = null
+
+        // Retry once with autoConnect=true (helps on some Xiaomi HyperOS phones when direct paging collides with Mi Fitness)
+        if (connectAttemptIndex == 0 && _connectionState.value is BleConnectionState.Connecting) {
+            connectAttemptIndex = 1
+            onLog(
+                "BLE",
+                "Thử lại kết nối GATT chế độ ghép nối nền với $displayName (lần 2)…",
+                true
+            )
+            val retryRunnable = Runnable {
+                openGattAttempt(
+                    address = address,
+                    displayName = displayName,
+                    useAutoConnect = true
+                )
+            }
+            pendingConnectRunnable = retryRunnable
+            mainHandler.postDelayed(retryRunnable, 300L)
+            return
+        }
+
+        _connectionState.value = BleConnectionState.Disconnected
+        val errorMsg = if (timedOut) {
+            "Hết thời gian kết nối BLE với $displayName. Mi Fitness có thể đang giữ kết nối độc quyền — hãy vuốt tắt Mi Fitness rồi thử lại, hoặc bấm Tiếp tục để dùng Cầu nối Mi Fitness."
+        } else {
+            "Không thể kết nối GATT tới $displayName (mã lỗi $statusCode). Hãy vuốt tắt Mi Fitness, đưa Mi Band 11 sát điện thoại rồi thử lại."
+        }
+        _lastConnectionError.value = errorMsg
+        onLog("BLE", errorMsg, false)
+    }
+
+    private fun cancelConnectTimers() {
+        pendingConnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingConnectRunnable = null
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
     }
 
     fun disconnect() {
@@ -311,6 +463,7 @@ class MiBandBleManager(
 
     @SuppressLint("MissingPermission")
     private fun disconnectInternal(logEvent: Boolean) {
+        cancelConnectTimers()
         mainHandler.removeCallbacks(rssiPollRunnable)
         val prevName = connectedDeviceName
         newAlertChar = null
@@ -439,27 +592,47 @@ class MiBandBleManager(
     private val gattCallback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                cancelConnectTimers()
+                _lastConnectionError.value = null
                 _connectionState.value = BleConnectionState.Connected(
                     deviceName = connectedDeviceName,
                     address = connectedDeviceAddress
                 )
-                onLog("BLE", "Đã kết nối $connectedDeviceName — đang quét dịch vụ GATT…", true)
-                try {
-                    if (hasConnectPermission()) {
-                        gatt.discoverServices()
-                        mainHandler.removeCallbacks(rssiPollRunnable)
-                        mainHandler.postDelayed(rssiPollRunnable, 1500L)
+                onLog("BLE", "Đã kết nối $connectedDeviceName — đang đọc dịch vụ GATT…", true)
+                mainHandler.postDelayed({
+                    try {
+                        if (hasConnectPermission() && activeGatt == gatt) {
+                            gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                            gatt.discoverServices()
+                            mainHandler.removeCallbacks(rssiPollRunnable)
+                            mainHandler.postDelayed(rssiPollRunnable, 1500L)
+                        }
+                    } catch (_: SecurityException) {
+                        // Ignored
                     }
-                } catch (_: SecurityException) {
-                    // Ignored
-                }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                }, 250L)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 mainHandler.removeCallbacks(rssiPollRunnable)
                 newAlertChar = null
                 immediateAlertChar = null
                 batteryChar = null
                 firmwareChar = null
+
+                // If we failed while trying to connect, invoke smart retry / error reporting
+                if (_connectionState.value is BleConnectionState.Connecting && activeGatt == gatt) {
+                    mainHandler.post {
+                        handleConnectFailure(
+                            address = connectedDeviceAddress,
+                            displayName = connectedDeviceName,
+                            statusCode = status,
+                            timedOut = false
+                        )
+                    }
+                    return
+                }
+
+                cancelConnectTimers()
                 _connectionState.value = BleConnectionState.Disconnected
                 onLog("BLE", "Mất kết nối $connectedDeviceName (mã $status)", false)
                 try {

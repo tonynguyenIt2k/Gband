@@ -65,7 +65,8 @@ data class BandNavUiState(
     val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
     val latestRenderedFrame: RenderedBandFrame? = null,
     val rpkInstallState: RpkInstallState = RpkInstallState.Idle,
-    val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false)
+    val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false),
+    val lastBleError: String? = null
 )
 
 class BandNavViewModel(application: Application) : AndroidViewModel(application) {
@@ -97,7 +98,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         _travelMode,
         _updateCheckResult,
         repo.latestRenderedFrame,
-        repo.rpkInstallState
+        repo.rpkInstallState,
+        repo.lastBleError
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -108,7 +110,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             travelMode = values[5] as TravelMode,
             updateCheckResult = values[6] as UpdateCheckResult,
             latestRenderedFrame = values[7] as RenderedBandFrame?,
-            rpkInstallState = values[8] as RpkInstallState
+            rpkInstallState = values[8] as RpkInstallState,
+            lastBleError = values[9] as String?
         )
     }
 
@@ -129,7 +132,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             updateCheckResult = sec.updateCheckResult,
             latestRenderedFrame = sec.latestRenderedFrame,
             rpkInstallState = sec.rpkInstallState,
-            bundledRpkInfo = repo.bundledRpkInfo
+            bundledRpkInfo = repo.bundledRpkInfo,
+            lastBleError = sec.lastBleError
         )
     }.stateIn(
         scope = viewModelScope,
@@ -157,7 +161,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val travelMode: TravelMode,
         val updateCheckResult: UpdateCheckResult,
         val latestRenderedFrame: RenderedBandFrame?,
-        val rpkInstallState: RpkInstallState
+        val rpkInstallState: RpkInstallState,
+        val lastBleError: String?
     )
 
     init {

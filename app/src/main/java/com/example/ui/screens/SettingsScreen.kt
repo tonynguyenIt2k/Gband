@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -33,6 +34,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -79,6 +81,7 @@ fun SettingsScreen(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: (String?) -> Unit,
     onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
+    onOpenDownloads: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val prefs = uiState.preferences
@@ -376,8 +379,28 @@ fun SettingsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        OutlinedButton(
+                                            onClick = onOpenDownloads,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("open_downloads_folder_button"),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FolderOpen,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Mở thư mục Tải xuống để cài",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Text(
-                                            text = "Nhấn để trình duyệt tải thẳng tệp APK mới rồi chạm để cập nhật đè. Nếu Android báo \"gói xung đột\" do khác chữ ký bản cũ, hãy gỡ bản cũ 1 lần rồi cài lại — từ bản sau sẽ cập nhật đè trực tiếp.",
+                                            text = "Bấm Tải trực tiếp APK mới, chờ tải xong rồi bấm Mở thư mục Tải xuống để cài đặt sạch sẽ. (Chính sách bảo mật Android không cho app tự cài APK nội bộ.)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                                         )

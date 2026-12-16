@@ -69,14 +69,16 @@ jobs:
             VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
             TAG_NAME="v${VERSION_NAME}"
           fi
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
       - name: Bundle Vela QuickApp (.rpk) into Android assets
         run: |
           mkdir -p app/src/main/assets
-          (cd vela-bandnav-app/src && zip -r ../../app/src/main/assets/bandnav11.rpk .)
+          rm -f app/src/main/assets/bandnav11.rpk
+          (cd vela-bandnav-app/src && zip -q -r ../../app/src/main/assets/bandnav11.rpk .)
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -87,10 +89,24 @@ jobs:
             -PappVersionCode=${{ steps.version.outputs.version_code }} \
             -PappVersionName=${{ steps.version.outputs.version_name }}
 
-      - name: Prepare versioned APK and Vela QuickApp bundle
+      - name: Align, Sign (v1/v2/v3), and Verify APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "BandNav11-${{ steps.version.outputs.tag_name }}.apk"
-          zip -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/
+          BUILD_TOOLS=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
+          OUT_APK="BandNav11-${{ steps.version.outputs.tag_name }}.apk"
+          "$BUILD_TOOLS/zipalign" -f -p 4 app/build/outputs/apk/debug/app-debug.apk aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$OUT_APK" \
+            aligned.apk
+          rm -f aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
+          zip -q -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4

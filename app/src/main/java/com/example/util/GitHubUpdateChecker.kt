@@ -165,4 +165,16 @@ object GitHubUpdateChecker {
             false
         }
     }
+
+    fun openSystemDownloadsFolder(context: Context): Boolean {
+        val intent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

@@ -471,6 +471,14 @@ fun BandNavApp(
                                                 snackbarHostState.showSnackbar("Không thể mở liên kết tải APK")
                                             }
                                         }
+                                    },
+                                    onOpenDownloads = {
+                                        val opened = com.example.util.GitHubUpdateChecker.openSystemDownloadsFolder(context)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Hãy mở ứng dụng Quản lý tệp → Tải xuống")
+                                            }
+                                        }
                                     }
                                 )
                             }

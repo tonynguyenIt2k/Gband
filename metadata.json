@@ -1,0 +1,6 @@
+{
+  "name": "BandNav 11",
+  "description": "Kết nối Xiaomi Mi Band 11 qua Bluetooth BLE để đồng bộ và hiển thị chỉ dẫn đường đi Google Maps trực tiếp trên vòng tay.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

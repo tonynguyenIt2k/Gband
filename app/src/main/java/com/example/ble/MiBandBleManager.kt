@@ -1,0 +1,550 @@
+package com.example.ble
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.example.model.BleConnectionState
+import com.example.model.BleDeviceItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.UUID
+
+class MiBandBleManager(
+    private val context: Context,
+    private val onLog: (channel: String, summary: String, success: Boolean) -> Unit
+) {
+    companion object {
+        // Standard BLE GATT Services & Characteristics supported by Xiaomi / Mi Band series
+        val SERVICE_BATTERY: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+        val CHAR_BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+
+        val SERVICE_DEVICE_INFO: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+        val CHAR_FIRMWARE_REV: UUID = UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb")
+
+        val SERVICE_IMMEDIATE_ALERT: UUID = UUID.fromString("00001802-0000-1000-8000-00805f9b34fb")
+        val CHAR_ALERT_LEVEL: UUID = UUID.fromString("00002a06-0000-1000-8000-00805f9b34fb")
+
+        val SERVICE_ALERT_NOTIFICATION: UUID = UUID.fromString("00001811-0000-1000-8000-00805f9b34fb")
+        val CHAR_NEW_ALERT: UUID = UUID.fromString("00002a46-0000-1000-8000-00805f9b34fb")
+
+        // Xiaomi / Huami proprietary wearable service UUIDs
+        val SERVICE_XIAOMI_FEE0: UUID = UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb")
+        val SERVICE_XIAOMI_FE95: UUID = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
+        val CHAR_XIAOMI_ALERT_FALLBACK: UUID = UUID.fromString("00000003-0000-3512-2118-0009af100700")
+
+        private const val SCAN_TIMEOUT_MS = 15_000L
+        private const val RSSI_POLL_INTERVAL_MS = 6_000L
+    }
+
+    private val bluetoothManager: BluetoothManager? =
+        context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = bluetoothManager?.adapter
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var activeGatt: BluetoothGatt? = null
+    private var newAlertChar: BluetoothGattCharacteristic? = null
+    private var immediateAlertChar: BluetoothGattCharacteristic? = null
+    private var batteryChar: BluetoothGattCharacteristic? = null
+    private var firmwareChar: BluetoothGattCharacteristic? = null
+    private var connectedDeviceName: String = ""
+    private var connectedDeviceAddress: String = ""
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _scannedDevices = MutableStateFlow<List<BleDeviceItem>>(emptyList())
+    val scannedDevices: StateFlow<List<BleDeviceItem>> = _scannedDevices.asStateFlow()
+
+    private val _bondedDevices = MutableStateFlow<List<BleDeviceItem>>(emptyList())
+    val bondedDevices: StateFlow<List<BleDeviceItem>> = _bondedDevices.asStateFlow()
+
+    private val _connectionState = MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
+    val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
+
+    private val discoveredMap = LinkedHashMap<String, BleDeviceItem>()
+
+    private val stopScanRunnable = Runnable { stopScan() }
+    private val rssiPollRunnable = object : Runnable {
+        @SuppressLint("MissingPermission")
+        override fun run() {
+            val gatt = activeGatt
+            if (gatt != null && hasConnectPermission()) {
+                try {
+                    gatt.readRemoteRssi()
+                } catch (_: SecurityException) {
+                    // Ignored
+                }
+                mainHandler.postDelayed(this, RSSI_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun isBluetoothAvailable(): Boolean = bluetoothAdapter != null
+
+    fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
+
+    fun hasScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun refreshBondedDevices() {
+        val adapter = bluetoothAdapter ?: return
+        if (!hasConnectPermission() || !adapter.isEnabled) {
+            _bondedDevices.value = emptyList()
+            return
+        }
+        try {
+            val list = adapter.bondedDevices.orEmpty().mapNotNull { device ->
+                val address = device.address ?: return@mapNotNull null
+                val name = device.name?.takeIf { it.isNotBlank() } ?: "Thiết bị Bluetooth"
+                BleDeviceItem(
+                    name = name,
+                    address = address,
+                    rssi = 0,
+                    isXiaomiLikely = isLikelyXiaomiBand(name, emptyList()),
+                    isBonded = true
+                )
+            }.sortedByDescending { it.isXiaomiLikely }
+            _bondedDevices.value = list
+        } catch (_: SecurityException) {
+            _bondedDevices.value = emptyList()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startScan(): Boolean {
+        val adapter = bluetoothAdapter
+        if (adapter == null || !adapter.isEnabled) {
+            onLog("BLE", "Bluetooth đang tắt hoặc không khả dụng", false)
+            return false
+        }
+        if (!hasScanPermission() || !hasConnectPermission()) {
+            onLog("BLE", "Chưa có quyền quét Bluetooth BLE", false)
+            return false
+        }
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            onLog("BLE", "Không thể khởi động bộ quét BLE", false)
+            return false
+        }
+
+        stopScan()
+        refreshBondedDevices()
+        discoveredMap.clear()
+        _scannedDevices.value = emptyList()
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        return try {
+            scanner.startScan(null, settings, scanCallback)
+            _isScanning.value = true
+            mainHandler.removeCallbacks(stopScanRunnable)
+            mainHandler.postDelayed(stopScanRunnable, SCAN_TIMEOUT_MS)
+            onLog("BLE", "Đang quét Mi Band 11 gần đây…", true)
+            true
+        } catch (e: SecurityException) {
+            _isScanning.value = false
+            onLog("BLE", "Lỗi quyền khi quét BLE: ${e.message}", false)
+            false
+        } catch (e: Exception) {
+            _isScanning.value = false
+            onLog("BLE", "Không thể bắt đầu quét BLE: ${e.message}", false)
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopScan() {
+        mainHandler.removeCallbacks(stopScanRunnable)
+        if (!_isScanning.value) return
+        _isScanning.value = false
+        try {
+            if (hasScanPermission() && isBluetoothEnabled()) {
+                bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
+            }
+        } catch (_: Exception) {
+            // Safe cleanup
+        }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val device = result.device ?: return
+            val address = device.address ?: return
+            val advName = result.scanRecord?.deviceName
+            val deviceName = if (hasConnectPermission()) {
+                advName?.takeIf { it.isNotBlank() }
+                    ?: device.name?.takeIf { it.isNotBlank() }
+                    ?: "Thiết bị BLE (${address.takeLast(5)})"
+            } else {
+                advName?.takeIf { it.isNotBlank() } ?: "Thiết bị BLE"
+            }
+
+            val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
+            val xiaomiLikely = isLikelyXiaomiBand(deviceName, serviceUuids)
+            val isBonded = try {
+                hasConnectPermission() && device.bondState == BluetoothDevice.BOND_BONDED
+            } catch (_: SecurityException) {
+                false
+            }
+
+            val item = BleDeviceItem(
+                name = deviceName,
+                address = address,
+                rssi = result.rssi,
+                isXiaomiLikely = xiaomiLikely,
+                isBonded = isBonded,
+                lastSeenMs = System.currentTimeMillis()
+            )
+            discoveredMap[address] = item
+            _scannedDevices.value = discoveredMap.values
+                .sortedWith(compareByDescending<BleDeviceItem> { it.isXiaomiLikely }.thenByDescending { it.rssi })
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            _isScanning.value = false
+            onLog("BLE", "Quét BLE thất bại (mã $errorCode)", false)
+        }
+    }
+
+    private fun isLikelyXiaomiBand(name: String, serviceUuids: List<UUID>): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        val nameHints = listOf(
+            "xiaomi", "mi band", "mi smart band", "smart band",
+            "band 11", "band 10", "band 9", "band 8", "band 7",
+            "redmi band", "amazfit", "miband"
+        )
+        if (nameHints.any { lower.contains(it) }) return true
+        if (serviceUuids.any { it == SERVICE_XIAOMI_FEE0 || it == SERVICE_XIAOMI_FE95 }) return true
+        return false
+    }
+
+    @SuppressLint("MissingPermission")
+    fun connect(address: String, displayName: String, autoReconnect: Boolean): Boolean {
+        val adapter = bluetoothAdapter
+        if (adapter == null || !adapter.isEnabled) {
+            onLog("BLE", "Hãy bật Bluetooth trước khi kết nối", false)
+            return false
+        }
+        if (!hasConnectPermission()) {
+            onLog("BLE", "Chưa có quyền BLUETOOTH_CONNECT", false)
+            return false
+        }
+
+        stopScan()
+        disconnectInternal(logEvent = false)
+
+        return try {
+            val remoteDevice = adapter.getRemoteDevice(address)
+            connectedDeviceName = displayName
+            connectedDeviceAddress = address
+            _connectionState.value = BleConnectionState.Connecting(displayName, address)
+            onLog("BLE", "Đang kết nối GATT tới $displayName ($address)…", true)
+
+            activeGatt = remoteDevice.connectGatt(
+                context,
+                autoReconnect,
+                gattCallback,
+                BluetoothDevice.TRANSPORT_LE
+            )
+            true
+        } catch (e: Exception) {
+            _connectionState.value = BleConnectionState.Disconnected
+            onLog("BLE", "Kết nối thất bại: ${e.message}", false)
+            false
+        }
+    }
+
+    fun disconnect() {
+        disconnectInternal(logEvent = true)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun disconnectInternal(logEvent: Boolean) {
+        mainHandler.removeCallbacks(rssiPollRunnable)
+        val prevName = connectedDeviceName
+        newAlertChar = null
+        immediateAlertChar = null
+        batteryChar = null
+        firmwareChar = null
+        try {
+            if (hasConnectPermission()) {
+                activeGatt?.disconnect()
+                activeGatt?.close()
+            }
+        } catch (_: Exception) {
+            // Safe close
+        }
+        activeGatt = null
+        _connectionState.value = BleConnectionState.Disconnected
+        if (logEvent && prevName.isNotBlank()) {
+            onLog("BLE", "Đã ngắt kết nối $prevName", true)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendDirectNavigationAlert(title: String, body: String, vibrateStrong: Boolean): Boolean {
+        val gatt = activeGatt ?: return false
+        if (!hasConnectPermission()) return false
+
+        val alertChar = newAlertChar
+        var wroteAlert = false
+
+        if (alertChar != null) {
+            val combinedText = "$title\n$body"
+            val textBytes = combinedText.toByteArray(StandardCharsets.UTF_8)
+            val truncated = if (textBytes.size > 110) textBytes.copyOf(110) else textBytes
+            // BLE Alert Notification Service New Alert format: [CategoryID (0x05 = Simple Alert), AlertCount (0x01), UTF-8 payload]
+            val packet = ByteArray(truncated.size + 2)
+            packet[0] = 0x05
+            packet[1] = 0x01
+            System.arraycopy(truncated, 0, packet, 2, truncated.size)
+
+            wroteAlert = writeCharacteristicBytes(gatt, alertChar, packet)
+            if (wroteAlert) {
+                onLog("BLE GATT", "Đã ghi Alert (0x2A46): $title", true)
+            }
+        }
+
+        if (vibrateStrong) {
+            sendVibrationAlert(highIntensity = true)
+        } else if (!wroteAlert && immediateAlertChar != null) {
+            // If band only exposes Immediate Alert without open ANS, still nudge wrist
+            wroteAlert = sendVibrationAlert(highIntensity = false)
+        }
+
+        return wroteAlert
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendVibrationAlert(highIntensity: Boolean): Boolean {
+        val gatt = activeGatt ?: return false
+        val char = immediateAlertChar ?: return false
+        if (!hasConnectPermission()) return false
+
+        val levelByte = if (highIntensity) byteArrayOf(0x02) else byteArrayOf(0x01)
+        val success = writeCharacteristicBytes(gatt, char, levelByte)
+        onLog(
+            "BLE Rung",
+            if (success) {
+                if (highIntensity) "Đã kích hoạt rung mạnh trên Mi Band" else "Đã kích hoạt rung nhẹ trên Mi Band"
+            } else {
+                "Không thể ghi tín hiệu rung Immediate Alert"
+            },
+            success
+        )
+        return success
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCharacteristicBytes(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        payload: ByteArray
+    ): Boolean {
+        val props = characteristic.properties
+        val writeType = if (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(characteristic, payload, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.writeType = writeType
+                @Suppress("DEPRECATION")
+                characteristic.value = payload
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(characteristic)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                _connectionState.value = BleConnectionState.Connected(
+                    deviceName = connectedDeviceName,
+                    address = connectedDeviceAddress
+                )
+                onLog("BLE", "Đã kết nối $connectedDeviceName — đang quét dịch vụ GATT…", true)
+                try {
+                    if (hasConnectPermission()) {
+                        gatt.discoverServices()
+                        mainHandler.removeCallbacks(rssiPollRunnable)
+                        mainHandler.postDelayed(rssiPollRunnable, 1500L)
+                    }
+                } catch (_: SecurityException) {
+                    // Ignored
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                mainHandler.removeCallbacks(rssiPollRunnable)
+                newAlertChar = null
+                immediateAlertChar = null
+                batteryChar = null
+                firmwareChar = null
+                _connectionState.value = BleConnectionState.Disconnected
+                onLog("BLE", "Mất kết nối $connectedDeviceName (mã $status)", false)
+                try {
+                    if (hasConnectPermission()) {
+                        gatt.close()
+                    }
+                } catch (_: Exception) {
+                    // Safe close
+                }
+                if (activeGatt == gatt) {
+                    activeGatt = null
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                onLog("BLE GATT", "Không thể đọc dịch vụ GATT (mã $status)", false)
+                return
+            }
+            val services = gatt.services.orEmpty()
+            batteryChar = gatt.getService(SERVICE_BATTERY)?.getCharacteristic(CHAR_BATTERY_LEVEL)
+            firmwareChar = gatt.getService(SERVICE_DEVICE_INFO)?.getCharacteristic(CHAR_FIRMWARE_REV)
+            immediateAlertChar = gatt.getService(SERVICE_IMMEDIATE_ALERT)?.getCharacteristic(CHAR_ALERT_LEVEL)
+            newAlertChar = gatt.getService(SERVICE_ALERT_NOTIFICATION)?.getCharacteristic(CHAR_NEW_ALERT)
+                ?: gatt.getService(SERVICE_XIAOMI_FEE0)?.getCharacteristic(CHAR_XIAOMI_ALERT_FALLBACK)
+
+            val current = _connectionState.value
+            if (current is BleConnectionState.Connected) {
+                _connectionState.value = current.copy(
+                    servicesCount = services.size,
+                    hasAlertService = newAlertChar != null,
+                    hasImmediateAlert = immediateAlertChar != null
+                )
+            }
+
+            onLog(
+                "BLE GATT",
+                "Tìm thấy ${services.size} dịch vụ (ANS=${newAlertChar != null}, Rung=${immediateAlertChar != null})",
+                true
+            )
+
+            // Read battery level first if exposed
+            try {
+                if (hasConnectPermission()) {
+                    batteryChar?.let { gatt.readCharacteristic(it) }
+                        ?: firmwareChar?.let { gatt.readCharacteristic(it) }
+                }
+            } catch (_: SecurityException) {
+                // Ignored
+            }
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            handleCharacteristicValue(gatt, characteristic, value, status)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            @Suppress("DEPRECATION")
+            val bytes = characteristic.value ?: return
+            handleCharacteristicValue(gatt, characteristic, bytes, status)
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun handleCharacteristicValue(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            if (status != BluetoothGatt.GATT_SUCCESS || value.isEmpty()) return
+            val current = _connectionState.value as? BleConnectionState.Connected ?: return
+
+            when (characteristic.uuid) {
+                CHAR_BATTERY_LEVEL -> {
+                    val level = value[0].toInt() and 0xFF
+                    _connectionState.value = current.copy(batteryPercent = level.coerceIn(0, 100))
+                    // Chain firmware read
+                    try {
+                        if (hasConnectPermission()) {
+                            firmwareChar?.let { gatt.readCharacteristic(it) }
+                        }
+                    } catch (_: SecurityException) {
+                        // Ignored
+                    }
+                }
+
+                CHAR_FIRMWARE_REV -> {
+                    val fw = String(value, StandardCharsets.UTF_8).trim()
+                    if (fw.isNotEmpty()) {
+                        _connectionState.value = current.copy(firmwareVersion = fw)
+                    }
+                }
+            }
+        }
+
+        override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                val current = _connectionState.value as? BleConnectionState.Connected ?: return
+                _connectionState.value = current.copy(rssi = rssi)
+            }
+        }
+    }
+}

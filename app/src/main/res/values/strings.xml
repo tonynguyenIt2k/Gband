@@ -1,0 +1,98 @@
+<resources>
+    <string name="app_name">BandNav 11</string>
+    <string name="service_notification_listener_label">BandNav 11 — Đồng bộ Google Maps</string>
+
+    <!-- Navigation tabs -->
+    <string name="nav_hub">Dẫn đường</string>
+    <string name="nav_devices">Mi Band 11</string>
+    <string name="nav_settings">Cài đặt</string>
+
+    <!-- Hub screen -->
+    <string name="hub_title">BandNav 11</string>
+    <string name="hub_subtitle">Dẫn đường Google Maps cho Xiaomi Smart Band 11</string>
+    <string name="hub_band_preview_label">Hiển thị trực tiếp trên Mi Band 11</string>
+    <string name="hub_waiting_maps">Đang chờ chỉ dẫn từ Google Maps</string>
+    <string name="hub_waiting_maps_hint">Mở Google Maps và bắt đầu dẫn đường. Mọi ngã rẽ sẽ tự động truyền lên vòng tay.</string>
+    <string name="hub_quick_nav_title">Bắt đầu dẫn đường nhanh</string>
+    <string name="hub_destination_placeholder">Nhập điểm đến (vd: Hồ Hoàn Kiếm, Sân bay…)</string>
+    <string name="hub_start_maps_button">Mở Google Maps</string>
+    <string name="hub_test_push_button">Gửi thử lên Band</string>
+    <string name="hub_save_place_button">Lưu điểm</string>
+    <string name="hub_saved_places_title">Điểm đến hay đi</string>
+    <string name="hub_readiness_title">Trạng thái kết nối</string>
+    <string name="hub_mode_motorcycle">Xe máy</string>
+    <string name="hub_mode_driving">Ô tô</string>
+    <string name="hub_mode_walking">Đi bộ</string>
+    <string name="hub_mode_bicycling">Xe đạp</string>
+
+    <!-- Readiness & permissions -->
+    <string name="status_connected">Đã kết nối</string>
+    <string name="status_connecting">Đang kết nối…</string>
+    <string name="status_disconnected">Chưa kết nối</string>
+    <string name="status_bluetooth_off">Bluetooth đang tắt</string>
+    <string name="status_permission_needed">Cần cấp quyền</string>
+    <string name="status_ready">Sẵn sàng</string>
+    <string name="check_bluetooth_permission">Quyền Bluetooth BLE</string>
+    <string name="check_notification_access">Quyền đọc thông báo Google Maps</string>
+    <string name="check_post_notification">Quyền gửi thông báo cầu nối</string>
+    <string name="check_google_maps_app">Ứng dụng Google Maps</string>
+    <string name="action_grant">Cấp quyền</string>
+    <string name="action_open_settings">Mở cài đặt</string>
+    <string name="action_turn_on_bt">Bật Bluetooth</string>
+    <string name="action_connect">Kết nối</string>
+    <string name="action_disconnect">Ngắt kết nối</string>
+
+    <!-- Devices screen -->
+    <string name="devices_title">Kết nối Mi Band 11</string>
+    <string name="devices_subtitle">Quét Bluetooth Low Energy gần bạn</string>
+    <string name="devices_scan_start">Quét Mi Band 11</string>
+    <string name="devices_scan_stop">Dừng quét</string>
+    <string name="devices_filter_xiaomi">Chỉ hiện Xiaomi / Mi Band</string>
+    <string name="devices_filter_all">Hiện tất cả thiết bị BLE</string>
+    <string name="devices_vibrate_test">Rung thử vòng tay</string>
+    <string name="devices_send_sample">Gửi thử chỉ dẫn</string>
+    <string name="devices_empty_title">Chưa tìm thấy Mi Band 11</string>
+    <string name="devices_empty_body">Đưa vòng tay lại gần điện thoại, bật Bluetooth và nhấn Quét. Nếu vòng đang ghép nối với Mi Fitness, bạn vẫn có thể chọn chế độ Cầu nối Mi Fitness.</string>
+    <string name="devices_telemetry_battery">Pin vòng tay</string>
+    <string name="devices_telemetry_signal">Tín hiệu BLE</string>
+    <string name="devices_telemetry_gatt">Dịch vụ GATT</string>
+    <string name="devices_bonded_section">Thiết bị đã ghép nối hệ thống</string>
+    <string name="devices_scanned_section">Thiết bị BLE tìm thấy</string>
+
+    <!-- Settings & Logs screen -->
+    <string name="settings_title">Cài đặt &amp; Nhật ký</string>
+    <string name="settings_delivery_title">Phương thức truyền chỉ dẫn</string>
+    <string name="settings_delivery_auto">Tự động (BLE + Mi Fitness)</string>
+    <string name="settings_delivery_auto_desc">Ưu tiên gửi trực tiếp qua BLE GATT và đồng thời phát thông báo chuẩn Mi Fitness để Mi Band 11 luôn nhận được.</string>
+    <string name="settings_delivery_ble">Chỉ BLE GATT trực tiếp</string>
+    <string name="settings_delivery_ble_desc">Ghi trực tiếp vào đặc tính Alert Notification (0x2A46) &amp; rung Immediate Alert (0x2A06).</string>
+    <string name="settings_delivery_mirror">Chỉ cầu nối Mi Fitness</string>
+    <string name="settings_delivery_mirror_desc">Tối ưu cho Mi Band 11 HyperOS: bật thông báo ứng dụng BandNav 11 trong Mi Fitness để hiển thị tức thì.</string>
+    <string name="settings_options_title">Tùy chọn hiển thị trên vòng tay</string>
+    <string name="settings_strip_diacritics">Bỏ dấu tiếng Việt khi gửi</string>
+    <string name="settings_strip_diacritics_desc">Hữu ích nếu firmware vòng tay không hỗ trợ đầy đủ font tiếng Việt có dấu.</string>
+    <string name="settings_vibrate_on_turn">Rung cảnh báo trước ngã rẽ</string>
+    <string name="settings_vibrate_on_turn_desc">Kích hoạt rung mạnh qua BLE khi khoảng cách rẽ dưới 150m.</string>
+    <string name="settings_auto_reconnect">Tự động kết nối lại</string>
+    <string name="settings_auto_reconnect_desc">Giữ kết nối ổn định với Mi Band 11 khi di chuyển ngoài đường.</string>
+    <string name="settings_foreground_bridge">Chạy nền liên tục</string>
+    <string name="settings_foreground_bridge_desc">Giữ dịch vụ đồng bộ hoạt động ngay cả khi tắt màn hình điện thoại.</string>
+    <string name="settings_mi_fitness_tip_title">Hướng dẫn đồng bộ Mi Band 11 qua Mi Fitness</string>
+    <string name="settings_mi_fitness_tip_body">Mở ứng dụng Mi Fitness → Thiết bị → Thông báo ứng dụng → Bật thông báo cho BandNav 11. Khi bạn dẫn đường bằng Google Maps, Mi Band 11 sẽ rung và hiện mũi tên + khoảng cách ngay lập tức.</string>
+    <string name="settings_open_mi_fitness">Mở Mi Fitness</string>
+    <string name="settings_logs_title">Nhật ký truyền dữ liệu trực tiếp</string>
+    <string name="settings_logs_empty">Chưa có gói tin dẫn đường nào được ghi nhận.</string>
+    <string name="settings_logs_clear">Xóa nhật ký</string>
+
+    <!-- Notification channels -->
+    <string name="channel_bridge_service_name">Dịch vụ kết nối Mi Band 11</string>
+    <string name="channel_bridge_service_desc">Giữ kết nối Bluetooth và đồng bộ Google Maps chạy nền</string>
+    <string name="channel_band_mirror_name">Chỉ dẫn Google Maps → Mi Band 11</string>
+    <string name="channel_band_mirror_desc">Thông báo gọn nhẹ để Mi Fitness đồng bộ sang màn hình Mi Band 11</string>
+
+    <!-- Accessibility descriptions -->
+    <string name="cd_band_hero">Hình minh họa Mi Band 11 hiển thị mũi tên dẫn đường</string>
+    <string name="cd_maneuver_arrow">Biểu tượng hướng rẽ dẫn đường</string>
+    <string name="cd_delete_place">Xóa điểm đến đã lưu</string>
+    <string name="cd_scan_bluetooth">Quét thiết bị Bluetooth</string>
+</resources>

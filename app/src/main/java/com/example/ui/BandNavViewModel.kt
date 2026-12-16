@@ -1,0 +1,241 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.BandNavApplication
+import com.example.model.BandNavPreferences
+import com.example.model.BleConnectionState
+import com.example.model.BleDeviceItem
+import com.example.model.DeliveryMode
+import com.example.model.NavigationStep
+import com.example.model.SyncLogEntry
+import com.example.model.TravelMode
+import com.example.util.MapsIntentHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class SystemReadiness(
+    val bluetoothAvailable: Boolean = true,
+    val bluetoothEnabled: Boolean = false,
+    val bluetoothPermissionsGranted: Boolean = false,
+    val notificationListenerGranted: Boolean = false,
+    val postNotificationGranted: Boolean = false,
+    val googleMapsInstalled: Boolean = false,
+    val miFitnessInstalled: Boolean = false
+)
+
+data class BandNavUiState(
+    val connectionState: BleConnectionState = BleConnectionState.Disconnected,
+    val currentNavigation: NavigationStep = NavigationStep(),
+    val preferences: BandNavPreferences = BandNavPreferences(),
+    val scannedDevices: List<BleDeviceItem> = emptyList(),
+    val bondedDevices: List<BleDeviceItem> = emptyList(),
+    val isScanning: Boolean = false,
+    val syncLogs: List<SyncLogEntry> = emptyList(),
+    val listenerBound: Boolean = false,
+    val readiness: SystemReadiness = SystemReadiness(),
+    val destinationInput: String = "",
+    val selectedTravelMode: TravelMode = TravelMode.MOTORCYCLE
+)
+
+class BandNavViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = (application as BandNavApplication).repository
+    private val appContext = application.applicationContext
+
+    private val _readiness = MutableStateFlow(computeReadiness())
+    private val _destinationInput = MutableStateFlow("")
+    private val _travelMode = MutableStateFlow(TravelMode.MOTORCYCLE)
+
+    private val coreFlow = combine(
+        repo.connectionState,
+        repo.currentNavigation,
+        repo.preferences,
+        repo.scannedDevices,
+        repo.bondedDevices
+    ) { conn, nav, prefs, scanned, bonded ->
+        CoreSnapshot(conn, nav, prefs, scanned, bonded)
+    }
+
+    private val secondaryFlow = combine(
+        repo.isScanning,
+        repo.syncLogs,
+        repo.listenerConnected,
+        _readiness,
+        _destinationInput,
+        _travelMode
+    ) { values ->
+        SecondarySnapshot(
+            isScanning = values[0] as Boolean,
+            syncLogs = @Suppress("UNCHECKED_CAST") (values[1] as List<SyncLogEntry>),
+            listenerBound = values[2] as Boolean,
+            readiness = values[3] as SystemReadiness,
+            destinationInput = values[4] as String,
+            travelMode = values[5] as TravelMode
+        )
+    }
+
+    val uiState: StateFlow<BandNavUiState> = combine(coreFlow, secondaryFlow) { core, sec ->
+        BandNavUiState(
+            connectionState = core.connectionState,
+            currentNavigation = core.currentNavigation,
+            preferences = core.preferences,
+            scannedDevices = core.scannedDevices,
+            bondedDevices = core.bondedDevices,
+            isScanning = sec.isScanning,
+            syncLogs = sec.syncLogs,
+            listenerBound = sec.listenerBound,
+            readiness = sec.readiness,
+            destinationInput = sec.destinationInput,
+            selectedTravelMode = sec.travelMode
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = BandNavUiState(readiness = _readiness.value)
+    )
+
+    private data class CoreSnapshot(
+        val connectionState: BleConnectionState,
+        val currentNavigation: NavigationStep,
+        val preferences: BandNavPreferences,
+        val scannedDevices: List<BleDeviceItem>,
+        val bondedDevices: List<BleDeviceItem>
+    )
+
+    private data class SecondarySnapshot(
+        val isScanning: Boolean,
+        val syncLogs: List<SyncLogEntry>,
+        val listenerBound: Boolean,
+        val readiness: SystemReadiness,
+        val destinationInput: String,
+        val travelMode: TravelMode
+    )
+
+    init {
+        refreshSystemStatus()
+    }
+
+    fun refreshSystemStatus() {
+        _readiness.value = computeReadiness()
+        repo.bleManager.refreshBondedDevices()
+    }
+
+    private fun computeReadiness(): SystemReadiness {
+        return SystemReadiness(
+            bluetoothAvailable = repo.bleManager.isBluetoothAvailable(),
+            bluetoothEnabled = repo.bleManager.isBluetoothEnabled(),
+            bluetoothPermissionsGranted = repo.bleManager.hasScanPermission() &&
+                repo.bleManager.hasConnectPermission(),
+            notificationListenerGranted = MapsIntentHelper.isNotificationListenerEnabled(appContext),
+            postNotificationGranted = repo.mirrorNotifier.hasPostNotificationPermission(),
+            googleMapsInstalled = MapsIntentHelper.isGoogleMapsInstalled(appContext),
+            miFitnessInstalled = MapsIntentHelper.isMiFitnessInstalled(appContext)
+        )
+    }
+
+    fun updateDestinationInput(value: String) {
+        _destinationInput.value = value
+    }
+
+    fun selectTravelMode(mode: TravelMode) {
+        _travelMode.value = mode
+    }
+
+    fun startGoogleMaps(destinationOverride: String? = null): Boolean {
+        val target = (destinationOverride ?: _destinationInput.value).trim()
+        val launched = MapsIntentHelper.launchGoogleMapsNavigation(
+            context = appContext,
+            destination = target,
+            travelMode = _travelMode.value
+        )
+        if (launched) {
+            repo.appendLog(
+                "Google Maps",
+                if (target.isNotEmpty()) "Đã mở dẫn đường tới \"$target\"" else "Đã mở ứng dụng Google Maps",
+                true
+            )
+        }
+        return launched
+    }
+
+    fun saveCurrentDestination() {
+        val place = _destinationInput.value.trim()
+        if (place.isEmpty()) return
+        viewModelScope.launch {
+            repo.preferencesRepository.addSavedPlace(place)
+        }
+    }
+
+    fun removeSavedPlace(place: String) {
+        viewModelScope.launch {
+            repo.preferencesRepository.removeSavedPlace(place)
+        }
+    }
+
+    fun startBleScan(): Boolean {
+        refreshSystemStatus()
+        return repo.bleManager.startScan()
+    }
+
+    fun stopBleScan() {
+        repo.bleManager.stopScan()
+    }
+
+    fun connectToDevice(device: BleDeviceItem) {
+        repo.connectToDevice(device)
+    }
+
+    fun disconnectDevice() {
+        repo.disconnectDevice()
+    }
+
+    fun vibrateBandTest() {
+        val ok = repo.bleManager.sendVibrationAlert(highIntensity = true)
+        if (!ok) {
+            repo.appendLog("BLE Rung", "Cần kết nối BLE hỗ trợ dịch vụ Immediate Alert (0x1802)", false)
+        }
+    }
+
+    fun sendTestNavigationStep() {
+        repo.sendTestNavigationStep()
+    }
+
+    fun setDeliveryMode(mode: DeliveryMode) {
+        viewModelScope.launch { repo.preferencesRepository.setDeliveryMode(mode) }
+    }
+
+    fun setStripDiacritics(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setStripDiacritics(enabled) }
+    }
+
+    fun setVibrateOnTurn(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setVibrateOnTurn(enabled) }
+    }
+
+    fun setAutoReconnect(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setAutoReconnect(enabled) }
+    }
+
+    fun setForegroundBridge(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setForegroundBridgeEnabled(enabled) }
+    }
+
+    fun setXiaomiFilterOnly(enabled: Boolean) {
+        viewModelScope.launch { repo.preferencesRepository.setXiaomiFilterOnly(enabled) }
+    }
+
+    fun clearLogs() {
+        repo.clearLogs()
+    }
+
+    override fun onCleared() {
+        repo.bleManager.stopScan()
+        super.onCleared()
+    }
+}

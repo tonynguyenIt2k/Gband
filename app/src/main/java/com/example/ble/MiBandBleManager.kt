@@ -50,16 +50,33 @@ class MiBandBleManager(
         val SERVICE_XIAOMI_FEE0: UUID = UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb")
         val SERVICE_XIAOMI_FEE1: UUID = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
         val SERVICE_XIAOMI_FE95: UUID = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
+        val SERVICE_XIAOMI_FDAB: UUID = UUID.fromString("0000fdab-0000-1000-8000-00805f9b34fb")
         val CHAR_XIAOMI_ALERT_FALLBACK: UUID = UUID.fromString("00000003-0000-3512-2118-0009af100700")
         val CHAR_XIAOMI_AUTH: UUID = UUID.fromString("00000009-0000-3512-2118-0009af100700")
         val SERVICE_XIAOMI_OTA: UUID = UUID.fromString("00001530-0000-3512-2118-0009af100700")
         val CHAR_XIAOMI_OTA_CTRL: UUID = UUID.fromString("00001531-0000-3512-2118-0009af100700")
         val CHAR_XIAOMI_OTA_DATA: UUID = UUID.fromString("00001532-0000-3512-2118-0009af100700")
 
+        // Xiaomi Vela / HyperOS (Mi Band 8/9/10/11) Wear Protobuf & Mass-Data characteristics
+        val CHAR_VELA_AUTH_STD: UUID = UUID.fromString("00000019-0000-1000-8000-00805f9b34fb")
+        val CHAR_VELA_AUTH_ALT: UUID = UUID.fromString("00000010-0000-1000-8000-00805f9b34fb")
+        val CHAR_VELA_CMD_WRITE: UUID = UUID.fromString("00000051-0000-1000-8000-00805f9b34fb")
+        val CHAR_VELA_DATA_WRITE: UUID = UUID.fromString("00000053-0000-1000-8000-00805f9b34fb")
+
         private const val SCAN_TIMEOUT_MS = 15_000L
         private const val CONNECT_TIMEOUT_MS = 7_000L
         private const val RSSI_POLL_INTERVAL_MS = 6_000L
     }
+
+    data class VelaBleChannel(
+        val protocolName: String,
+        val authServiceUuid: UUID,
+        val authCharUuid: UUID,
+        val ctrlServiceUuid: UUID,
+        val ctrlCharUuid: UUID,
+        val dataServiceUuid: UUID,
+        val dataCharUuid: UUID
+    )
 
     private val bluetoothManager: BluetoothManager? =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -569,16 +586,100 @@ class MiBandBleManager(
 
     @SuppressLint("MissingPermission")
     fun hasXiaomiAuthCharacteristic(): Boolean {
-        val gatt = activeGatt ?: return false
-        if (!hasConnectPermission()) return false
-        return gatt.getService(SERVICE_XIAOMI_FEE1)?.getCharacteristic(CHAR_XIAOMI_AUTH) != null
+        return findVelaTransferChannel() != null
     }
 
     @SuppressLint("MissingPermission")
     fun hasXiaomiOtaDataCharacteristic(): Boolean {
-        val gatt = activeGatt ?: return false
-        if (!hasConnectPermission()) return false
-        return gatt.getService(SERVICE_XIAOMI_OTA)?.getCharacteristic(CHAR_XIAOMI_OTA_DATA) != null
+        return findVelaTransferChannel() != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun findVelaTransferChannel(): VelaBleChannel? {
+        val gatt = activeGatt ?: return null
+        if (!hasConnectPermission()) return null
+
+        // 1. Xiaomi Vela / HyperOS (Mi Band 8/9/10/11): Service 0xFE95 or 0xFDAB
+        val fe95 = gatt.getService(SERVICE_XIAOMI_FE95)
+        val fdab = gatt.getService(SERVICE_XIAOMI_FDAB)
+        val velaService = fe95 ?: fdab
+        if (velaService != null) {
+            val writableChars = velaService.characteristics.orEmpty().filter { ch ->
+                val p = ch.properties
+                (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
+                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+            }
+            val authChar = velaService.getCharacteristic(CHAR_VELA_AUTH_STD)
+                ?: velaService.getCharacteristic(CHAR_VELA_AUTH_ALT)
+                ?: velaService.getCharacteristic(CHAR_VELA_CMD_WRITE)
+                ?: writableChars.firstOrNull()
+            val cmdChar = velaService.getCharacteristic(CHAR_VELA_CMD_WRITE)
+                ?: authChar
+            val dataChar = velaService.getCharacteristic(CHAR_VELA_DATA_WRITE)
+                ?: fdab?.characteristics?.firstOrNull { ch ->
+                    val p = ch.properties
+                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
+                        (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+                }
+                ?: writableChars.lastOrNull()
+                ?: cmdChar
+
+            if (authChar != null && cmdChar != null && dataChar != null) {
+                return VelaBleChannel(
+                    protocolName = "Xiaomi Vela (${shortUuid(velaService.uuid)})",
+                    authServiceUuid = velaService.uuid,
+                    authCharUuid = authChar.uuid,
+                    ctrlServiceUuid = velaService.uuid,
+                    ctrlCharUuid = cmdChar.uuid,
+                    dataServiceUuid = dataChar.service.uuid,
+                    dataCharUuid = dataChar.uuid
+                )
+            }
+        }
+
+        // 2. Legacy Huami / Zepp OS (Mi Band 4-7): 0xFEE1 + 0x1530
+        val legacyAuth = gatt.getService(SERVICE_XIAOMI_FEE1)?.getCharacteristic(CHAR_XIAOMI_AUTH)
+        val legacyCtrl = gatt.getService(SERVICE_XIAOMI_OTA)?.getCharacteristic(CHAR_XIAOMI_OTA_CTRL)
+        val legacyData = gatt.getService(SERVICE_XIAOMI_OTA)?.getCharacteristic(CHAR_XIAOMI_OTA_DATA)
+        if (legacyAuth != null && legacyCtrl != null && legacyData != null) {
+            return VelaBleChannel(
+                protocolName = "Huami OTA (FEE1/1530)",
+                authServiceUuid = SERVICE_XIAOMI_FEE1,
+                authCharUuid = CHAR_XIAOMI_AUTH,
+                ctrlServiceUuid = SERVICE_XIAOMI_OTA,
+                ctrlCharUuid = CHAR_XIAOMI_OTA_CTRL,
+                dataServiceUuid = SERVICE_XIAOMI_OTA,
+                dataCharUuid = CHAR_XIAOMI_OTA_DATA
+            )
+        }
+
+        return null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun getDiscoveredGattSummary(): String {
+        val gatt = activeGatt ?: return "chưa kết nối"
+        if (!hasConnectPermission()) return "thiếu quyền BLE"
+        val services = gatt.services.orEmpty()
+        if (services.isEmpty()) return "0 dịch vụ"
+        return services.joinToString(", ") { svc ->
+            val shortSvc = shortUuid(svc.uuid)
+            val writable = svc.characteristics.orEmpty().filter { ch ->
+                val p = ch.properties
+                (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
+                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+            }.map { shortUuid(it.uuid) }
+            if (writable.isNotEmpty()) "$shortSvc[W:${writable.joinToString("/")}]" else shortSvc
+        }
+    }
+
+    private fun shortUuid(uuid: UUID): String {
+        val s = uuid.toString().uppercase(Locale.ROOT)
+        return if (s.endsWith("-0000-1000-8000-00805F9B34FB") && s.startsWith("0000")) {
+            s.substring(4, 8)
+        } else {
+            s.take(8)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -698,9 +799,10 @@ class MiBandBleManager(
                 )
             }
 
+            val gattSummary = getDiscoveredGattSummary()
             onLog(
                 "BLE GATT",
-                "Tìm thấy ${services.size} dịch vụ (ANS=${newAlertChar != null}, Rung=${immediateAlertChar != null})",
+                "Tìm thấy ${services.size} dịch vụ ($gattSummary)",
                 true
             )
 

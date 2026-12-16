@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Map
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -582,6 +584,10 @@ fun WatchSetupWizardContent(
                     }
                 }
 
+                val clipboardManager = LocalClipboardManager.current
+                val cleanedKey = authKeyDraft.trim().replace(" ", "")
+                val keyValid = cleanedKey.length == 32 && cleanedKey.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
                 OutlinedTextField(
                     value = authKeyDraft,
                     onValueChange = { authKeyDraft = it },
@@ -589,14 +595,40 @@ fun WatchSetupWizardContent(
                         .fillMaxWidth()
                         .testTag("wizard_auth_key_input"),
                     label = { Text("Xiaomi AuthKey (32 ký tự hex)") },
+                    supportingText = {
+                        Text(
+                            text = when {
+                                keyValid -> "✓ AuthKey hợp lệ (32 ký tự hex)"
+                                cleanedKey.isEmpty() -> "Lấy qua Notify for Xiaomi / Mi Cloud Extractor rồi bấm biểu tượng Dán"
+                                else -> "Đã nhập ${cleanedKey.length}/32 ký tự hex"
+                            },
+                            color = if (keyValid) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        IconButton(onClick = { showKeyPlain = !showKeyPlain }) {
-                            Icon(
-                                imageVector = if (showKeyPlain) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Hiện/Ẩn AuthKey"
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val pasted = clipboardManager.getText()?.text?.trim().orEmpty()
+                                    if (pasted.isNotEmpty()) {
+                                        authKeyDraft = pasted.replace(" ", "")
+                                    }
+                                },
+                                modifier = Modifier.testTag("wizard_paste_auth_key_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentPaste,
+                                    contentDescription = "Dán AuthKey từ bộ nhớ tạm"
+                                )
+                            }
+                            IconButton(onClick = { showKeyPlain = !showKeyPlain }) {
+                                Icon(
+                                    imageVector = if (showKeyPlain) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Hiện/Ẩn AuthKey"
+                                )
+                            }
                         }
                     },
                     shape = RoundedCornerShape(16.dp)
@@ -614,7 +646,11 @@ fun WatchSetupWizardContent(
                 ) {
                     Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cài bandnav11.rpk lên đồng hồ qua BLE")
+                    Text(
+                        text = "Cài bandnav11.rpk qua BLE",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 // Live RPK BLE Install Progress / Truthful Status

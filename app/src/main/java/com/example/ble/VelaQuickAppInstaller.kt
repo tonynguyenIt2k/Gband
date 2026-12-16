@@ -106,42 +106,43 @@ class VelaQuickAppInstaller(
             return@withContext
         }
 
-        _installState.value = RpkInstallState.Authenticating("Đang kiểm tra dịch vụ Xiaomi Auth & OTA trên ${conn.deviceName}…")
+        _installState.value = RpkInstallState.Authenticating("Đang quét kênh Xiaomi Vela (FE95/FDAB) trên ${conn.deviceName}…")
         onLog("Vela Auth", "Bắt đầu xác thực BLE AuthKey tới ${conn.deviceName}", true)
 
-        val hasAuth = bleManager.hasXiaomiAuthCharacteristic()
-        val hasOta = bleManager.hasXiaomiOtaDataCharacteristic()
-
-        if (!hasAuth || !hasOta) {
+        val channel = bleManager.findVelaTransferChannel()
+        if (channel == null) {
+            val gattSummary = bleManager.getDiscoveredGattSummary()
             val detail = buildString {
-                append("${conn.deviceName} hiện đang khóa kênh cài QuickApp trực tiếp qua BLE ")
-                append("(dịch vụ GATT mở: ${conn.servicesCount}; Auth=$hasAuth, OTA=$hasOta). ")
-                append("Trên Mi Band 11 HyperOS, Mi Fitness giữ khóa phiên BLE độc quyền — bạn có thể nhấn \"Lưu file .rpk ra máy\" để cài qua Mi Band Toolbox / Notify, hoặc dùng ngay chế độ đồng bộ Google Maps tự động.")
+                append("${conn.deviceName} chưa mở đặc tính ghi QuickApp qua BLE ")
+                append("(GATT hiện có: $gattSummary). ")
+                append("Trên Mi Band 11 HyperOS, Mi Fitness đang giữ kênh cài ứng dụng — bạn có thể nhấn \"Lưu file .rpk\" để cài qua Mi Band Toolbox / Notify, hoặc nhấn \"Tiếp tục\" để dùng đồng bộ Google Maps tự động.")
             }
             _installState.value = RpkInstallState.NeedsCompanionFallback(detail)
-            onLog("Vela RPK", "Mi Band 11 khóa kênh GATT OTA (Auth=$hasAuth, OTA=$hasOta)", false)
+            onLog("Vela RPK", "Không thấy kênh ghi Vela/OTA ($gattSummary)", false)
             return@withContext
         }
 
-        // Send Xiaomi BLE Auth challenge-init packet (0x01, 0x00) + AES-128-ECB key verification header
+        _installState.value = RpkInstallState.Authenticating("Đang xác thực AuthKey qua ${channel.protocolName}…")
+
+        // Send Xiaomi BLE Auth challenge-init packet + AES-128-ECB key verification header
         val keyBytes = hexToBytes(cleanedKey)
         val authInitPacket = byteArrayOf(0x01, 0x00) + encryptAesEcbBlock(keyBytes, ByteArray(16))
         val authOk = bleManager.writeRawCharacteristic(
-            MiBandBleManager.SERVICE_XIAOMI_FEE1,
-            MiBandBleManager.CHAR_XIAOMI_AUTH,
+            channel.authServiceUuid,
+            channel.authCharUuid,
             authInitPacket
         )
         if (!authOk) {
             _installState.value = RpkInstallState.NeedsCompanionFallback(
-                "Vòng tay từ chối gói xác thực AuthKey BLE. Hãy kiểm tra lại AuthKey hoặc tắt tạm ứng dụng Mi Fitness rồi thử lại."
+                "Vòng tay từ chối ghi gói AuthKey trên ${channel.protocolName}. Hãy kiểm tra lại AuthKey hoặc vuốt tắt Mi Fitness rồi thử lại."
             )
-            onLog("Vela Auth", "Ghi gói xác thực AuthKey (0x0009) thất bại", false)
+            onLog("Vela Auth", "Ghi gói xác thực AuthKey trên ${channel.protocolName} thất bại", false)
             return@withContext
         }
 
         delay(250L)
 
-        // Announce RPK payload length to Xiaomi OTA control characteristic
+        // Announce RPK payload length on control characteristic
         val totalSize = rpkBytes.size
         val sizeHeader = byteArrayOf(
             0x01,
@@ -151,31 +152,31 @@ class VelaQuickAppInstaller(
             ((totalSize shr 24) and 0xFF).toByte()
         )
         val ctrlOk = bleManager.writeRawCharacteristic(
-            MiBandBleManager.SERVICE_XIAOMI_OTA,
-            MiBandBleManager.CHAR_XIAOMI_OTA_CTRL,
+            channel.ctrlServiceUuid,
+            channel.ctrlCharUuid,
             sizeHeader
         )
         if (!ctrlOk) {
             _installState.value = RpkInstallState.NeedsCompanionFallback(
-                "Không thể mở phiên truyền OTA (0x1531) trên vòng tay. Hãy dùng nút \"Lưu file .rpk ra máy\" để cài nhanh."
+                "Không thể mở phiên truyền dữ liệu trên ${channel.protocolName}. Hãy dùng nút \"Lưu file .rpk\" để cài nhanh."
             )
-            onLog("Vela RPK", "Mở phiên OTA Control (0x1531) thất bại", false)
+            onLog("Vela RPK", "Mở phiên truyền trên ${channel.protocolName} thất bại", false)
             return@withContext
         }
 
-        // Stream RPK chunks over BLE GATT OTA Data characteristic
+        // Stream RPK chunks over BLE GATT Data characteristic
         var offset = 0
         while (offset < totalSize) {
             val end = minOf(offset + BLE_CHUNK_SIZE, totalSize)
             val chunk = rpkBytes.copyOfRange(offset, end)
             val wrote = bleManager.writeRawCharacteristic(
-                MiBandBleManager.SERVICE_XIAOMI_OTA,
-                MiBandBleManager.CHAR_XIAOMI_OTA_DATA,
+                channel.dataServiceUuid,
+                channel.dataCharUuid,
                 chunk
             )
             if (!wrote) {
                 _installState.value = RpkInstallState.NeedsCompanionFallback(
-                    "Đường truyền BLE bị gián đoạn tại $offset / $totalSize bytes. Hãy đưa vòng tay sát điện thoại và thử lại."
+                    "Đường truyền BLE bị gián đoạn tại $offset / $totalSize bytes trên ${channel.protocolName}. Hãy đưa vòng tay sát điện thoại và thử lại."
                 )
                 onLog("Vela RPK", "Gián đoạn truyền .rpk tại $offset/$totalSize bytes", false)
                 return@withContext
@@ -187,14 +188,14 @@ class VelaQuickAppInstaller(
 
         // Finalize transfer command
         bleManager.writeRawCharacteristic(
-            MiBandBleManager.SERVICE_XIAOMI_OTA,
-            MiBandBleManager.CHAR_XIAOMI_OTA_CTRL,
+            channel.ctrlServiceUuid,
+            channel.ctrlCharUuid,
             byteArrayOf(0x03)
         )
         _installState.value = RpkInstallState.Completed(
-            "Đã truyền xong bandnav11.rpk ($totalSize bytes) lên ${conn.deviceName}!"
+            "Đã gửi xong bandnav11.rpk ($totalSize bytes) qua ${channel.protocolName} lên ${conn.deviceName}!"
         )
-        onLog("Vela RPK", "Truyền thành công bandnav11.rpk ($totalSize bytes)", true)
+        onLog("Vela RPK", "Truyền thành công bandnav11.rpk ($totalSize bytes) qua ${channel.protocolName}", true)
     }
 
     suspend fun exportBundledRpkToUri(destinationUri: Uri): Boolean = withContext(Dispatchers.IO) {

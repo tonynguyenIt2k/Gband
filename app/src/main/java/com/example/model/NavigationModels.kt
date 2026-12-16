@@ -63,8 +63,8 @@ enum class MapThemeStyle(val labelVi: String) {
 }
 
 enum class BandScreenProfile(val labelVi: String, val widthPx: Int, val heightPx: Int) {
-    BAND_11("Mi Band 11 (212×520)", 212, 520),
-    BAND_9_10("Mi Band 9/10 (192×490)", 192, 490)
+    BAND_11("Band 11 • 212×520", 212, 520),
+    BAND_9_10("Band 9/10 • 192×490", 192, 490)
 }
 
 enum class MapQualityZoom(val labelVi: String, val zoomScale: Float) {

@@ -106,19 +106,25 @@ class VelaQuickAppInstaller(
             return@withContext
         }
 
-        _installState.value = RpkInstallState.Authenticating("Đang quét kênh Xiaomi Vela (FE95/FDAB) trên ${conn.deviceName}…")
-        onLog("Vela Auth", "Bắt đầu xác thực BLE AuthKey tới ${conn.deviceName}", true)
+        _installState.value = RpkInstallState.Authenticating("Đang kiểm tra kênh Xiaomi Vela (FE95) trên ${conn.deviceName}…")
+        onLog("Vela Auth", "Bắt đầu kiểm tra kênh Vela (FE95) tới ${conn.deviceName}", true)
 
         val channel = bleManager.findVelaTransferChannel()
         if (channel == null) {
             val gattSummary = bleManager.getDiscoveredGattSummary()
+            val hasFdabOnly = gattSummary.contains("FDAB", ignoreCase = true) &&
+                !gattSummary.contains("FE95", ignoreCase = true)
             val detail = buildString {
-                append("${conn.deviceName} chưa mở đặc tính ghi QuickApp qua BLE ")
-                append("(GATT hiện có: $gattSummary). ")
-                append("Trên Mi Band 11 HyperOS, Mi Fitness đang giữ kênh cài ứng dụng — bạn có thể nhấn \"Lưu file .rpk\" để cài qua Mi Band Toolbox / Notify, hoặc nhấn \"Tiếp tục\" để dùng đồng bộ Google Maps tự động.")
+                if (hasFdabOnly) {
+                    append("${conn.deviceName} chỉ đang mở dịch vụ Mở khóa Bluetooth (FDAB), chưa mở kênh cài QuickApp (FE95) do Mi Fitness đang giữ độc quyền ")
+                } else {
+                    append("${conn.deviceName} chưa mở kênh ghi QuickApp (FE95/OTA) qua BLE ")
+                }
+                append("(GATT: $gattSummary). ")
+                append("Bạn có thể nhấn \"Lưu file .rpk\" để cài qua Notify for Xiaomi / Mi Band Toolbox, hoặc nhấn \"Tiếp tục\" để đồng bộ chỉ đường Google Maps ngay qua Mi Fitness mà không cần cài .rpk.")
             }
             _installState.value = RpkInstallState.NeedsCompanionFallback(detail)
-            onLog("Vela RPK", "Không thấy kênh ghi Vela/OTA ($gattSummary)", false)
+            onLog("Vela RPK", "Không thấy kênh ghi FE95/OTA ($gattSummary)", false)
             return@withContext
         }
 

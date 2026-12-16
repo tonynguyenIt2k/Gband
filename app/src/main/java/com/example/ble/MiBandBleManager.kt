@@ -57,11 +57,13 @@ class MiBandBleManager(
         val CHAR_XIAOMI_OTA_CTRL: UUID = UUID.fromString("00001531-0000-3512-2118-0009af100700")
         val CHAR_XIAOMI_OTA_DATA: UUID = UUID.fromString("00001532-0000-3512-2118-0009af100700")
 
-        // Xiaomi Vela / HyperOS (Mi Band 8/9/10/11) Wear Protobuf & Mass-Data characteristics
+        // Xiaomi Vela / HyperOS (Mi Band 8/9/10/11) Wear Protobuf & Mass-Data characteristics (under 0xFE95 ONLY)
         val CHAR_VELA_AUTH_STD: UUID = UUID.fromString("00000019-0000-1000-8000-00805f9b34fb")
         val CHAR_VELA_AUTH_ALT: UUID = UUID.fromString("00000010-0000-1000-8000-00805f9b34fb")
         val CHAR_VELA_CMD_WRITE: UUID = UUID.fromString("00000051-0000-1000-8000-00805f9b34fb")
         val CHAR_VELA_DATA_WRITE: UUID = UUID.fromString("00000053-0000-1000-8000-00805f9b34fb")
+        val CHAR_VELA_V2_WRITE: UUID = UUID.fromString("0000005e-0000-1000-8000-00805f9b34fb")
+        val CHAR_VELA_V2_DATA: UUID = UUID.fromString("0000005f-0000-1000-8000-00805f9b34fb")
 
         private const val SCAN_TIMEOUT_MS = 15_000L
         private const val CONNECT_TIMEOUT_MS = 7_000L
@@ -599,37 +601,35 @@ class MiBandBleManager(
         val gatt = activeGatt ?: return null
         if (!hasConnectPermission()) return null
 
-        // 1. Xiaomi Vela / HyperOS (Mi Band 8/9/10/11): Service 0xFE95 or 0xFDAB
+        // 1. Xiaomi Vela / HyperOS (Mi Band 8/9/10/11): Service 0xFE95 ONLY.
+        // IMPORTANT: Never write to 0xFDAB — on Xiaomi Smart Band 11, 0xFDAB is Xiaomi's
+        // Bluetooth Phone Unlock service and writing to it triggers "Cho phép vòng đeo tay mở khóa điện thoại?".
         val fe95 = gatt.getService(SERVICE_XIAOMI_FE95)
-        val fdab = gatt.getService(SERVICE_XIAOMI_FDAB)
-        val velaService = fe95 ?: fdab
-        if (velaService != null) {
-            val writableChars = velaService.characteristics.orEmpty().filter { ch ->
+        if (fe95 != null) {
+            val writableChars = fe95.characteristics.orEmpty().filter { ch ->
                 val p = ch.properties
                 (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
                     (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
             }
-            val authChar = velaService.getCharacteristic(CHAR_VELA_AUTH_STD)
-                ?: velaService.getCharacteristic(CHAR_VELA_AUTH_ALT)
-                ?: velaService.getCharacteristic(CHAR_VELA_CMD_WRITE)
+            val authChar = fe95.getCharacteristic(CHAR_VELA_V2_WRITE)
+                ?: fe95.getCharacteristic(CHAR_VELA_AUTH_STD)
+                ?: fe95.getCharacteristic(CHAR_VELA_AUTH_ALT)
+                ?: fe95.getCharacteristic(CHAR_VELA_CMD_WRITE)
                 ?: writableChars.firstOrNull()
-            val cmdChar = velaService.getCharacteristic(CHAR_VELA_CMD_WRITE)
+            val cmdChar = fe95.getCharacteristic(CHAR_VELA_V2_WRITE)
+                ?: fe95.getCharacteristic(CHAR_VELA_CMD_WRITE)
                 ?: authChar
-            val dataChar = velaService.getCharacteristic(CHAR_VELA_DATA_WRITE)
-                ?: fdab?.characteristics?.firstOrNull { ch ->
-                    val p = ch.properties
-                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
-                        (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
-                }
+            val dataChar = fe95.getCharacteristic(CHAR_VELA_V2_DATA)
+                ?: fe95.getCharacteristic(CHAR_VELA_DATA_WRITE)
                 ?: writableChars.lastOrNull()
                 ?: cmdChar
 
             if (authChar != null && cmdChar != null && dataChar != null) {
                 return VelaBleChannel(
-                    protocolName = "Xiaomi Vela (${shortUuid(velaService.uuid)})",
-                    authServiceUuid = velaService.uuid,
+                    protocolName = "Xiaomi Vela (${shortUuid(fe95.uuid)})",
+                    authServiceUuid = fe95.uuid,
                     authCharUuid = authChar.uuid,
-                    ctrlServiceUuid = velaService.uuid,
+                    ctrlServiceUuid = fe95.uuid,
                     ctrlCharUuid = cmdChar.uuid,
                     dataServiceUuid = dataChar.service.uuid,
                     dataCharUuid = dataChar.uuid

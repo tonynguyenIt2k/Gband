@@ -27,9 +27,12 @@ import com.example.model.SyncLogEntry
 import com.example.model.TravelMode
 import com.example.model.VibrationDistanceOption
 import com.example.model.WristOrientation
+import com.example.util.ExtractedMiBandInfo
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.MapsIntentHelper
+import com.example.util.MiFitnessLogExtractor
+import com.example.util.MiFitnessLogParseResult
 import com.example.util.UpdateCheckResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,7 +69,8 @@ data class BandNavUiState(
     val latestRenderedFrame: RenderedBandFrame? = null,
     val rpkInstallState: RpkInstallState = RpkInstallState.Idle,
     val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false),
-    val lastBleError: String? = null
+    val lastBleError: String? = null,
+    val miFitnessLogResult: MiFitnessLogParseResult = MiFitnessLogParseResult.Idle
 )
 
 class BandNavViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,6 +82,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     private val _destinationInput = MutableStateFlow("")
     private val _travelMode = MutableStateFlow(TravelMode.MOTORCYCLE)
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
+    private val _miFitnessLogResult = MutableStateFlow<MiFitnessLogParseResult>(MiFitnessLogParseResult.Idle)
 
     private val coreFlow = combine(
         repo.connectionState,
@@ -99,7 +104,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         _updateCheckResult,
         repo.latestRenderedFrame,
         repo.rpkInstallState,
-        repo.lastBleError
+        repo.lastBleError,
+        _miFitnessLogResult
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -111,7 +117,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             updateCheckResult = values[6] as UpdateCheckResult,
             latestRenderedFrame = values[7] as RenderedBandFrame?,
             rpkInstallState = values[8] as RpkInstallState,
-            lastBleError = values[9] as String?
+            lastBleError = values[9] as String?,
+            miFitnessLogResult = values[10] as MiFitnessLogParseResult
         )
     }
 
@@ -133,7 +140,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             latestRenderedFrame = sec.latestRenderedFrame,
             rpkInstallState = sec.rpkInstallState,
             bundledRpkInfo = repo.bundledRpkInfo,
-            lastBleError = sec.lastBleError
+            lastBleError = sec.lastBleError,
+            miFitnessLogResult = sec.miFitnessLogResult
         )
     }.stateIn(
         scope = viewModelScope,
@@ -162,7 +170,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val updateCheckResult: UpdateCheckResult,
         val latestRenderedFrame: RenderedBandFrame?,
         val rpkInstallState: RpkInstallState,
-        val lastBleError: String?
+        val lastBleError: String?,
+        val miFitnessLogResult: MiFitnessLogParseResult
     )
 
     init {
@@ -329,6 +338,62 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetRpkInstallState() {
         repo.resetRpkInstallState()
+    }
+
+    fun parseMiFitnessLogUri(uri: Uri) {
+        viewModelScope.launch {
+            _miFitnessLogResult.value = MiFitnessLogParseResult.Parsing
+            val result = MiFitnessLogExtractor.parseLogUri(appContext, uri)
+            _miFitnessLogResult.value = result
+            when (result) {
+                is MiFitnessLogParseResult.Success -> {
+                    val keyCount = result.devices.count { !it.authKeyHex.isNullOrBlank() }
+                    repo.appendLog(
+                        "Mi Fitness Log",
+                        "Tìm thấy ${result.devices.size} đồng hồ ($keyCount AuthKey) từ ${result.scannedEntriesCount} tệp nhật ký",
+                        true
+                    )
+                }
+                is MiFitnessLogParseResult.Error -> {
+                    repo.appendLog("Mi Fitness Log", result.message, false)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun applyExtractedMiBand(device: ExtractedMiBandInfo) {
+        viewModelScope.launch {
+            if (!device.authKeyHex.isNullOrBlank()) {
+                repo.preferencesRepository.setXiaomiAuthKey(device.authKeyHex)
+            }
+            val mac = device.macAddress
+            if (!mac.isNullOrBlank()) {
+                repo.preferencesRepository.saveLastDevice(device.deviceName, mac)
+                repo.connectToDevice(
+                    BleDeviceItem(
+                        name = device.deviceName,
+                        address = mac,
+                        rssi = 0,
+                        isXiaomiLikely = true,
+                        isBonded = true
+                    )
+                )
+            }
+            repo.appendLog(
+                "Mi Fitness Log",
+                buildString {
+                    append("Đã nạp ${device.deviceName}")
+                    if (!device.macAddress.isNullOrBlank()) append(" (${device.macAddress})")
+                    if (!device.authKeyHex.isNullOrBlank()) append(" • AuthKey tự động")
+                },
+                true
+            )
+        }
+    }
+
+    fun resetMiFitnessLogResult() {
+        _miFitnessLogResult.value = MiFitnessLogParseResult.Idle
     }
 
     fun setMapQualityZoom(option: MapQualityZoom) {

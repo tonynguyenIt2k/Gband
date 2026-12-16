@@ -79,25 +79,36 @@ jobs:
         with:
           node-version: '18'
 
-      - name: Cache Vela RPK signing certificate
-        uses: actions/cache@v4
-        with:
-          path: vela-bandnav-app/sign
-          key: bandnav11-vela-sign-v1
-
       - name: Compile & Sign Xiaomi Vela QuickApp (.rpk) with aiot-toolkit
         run: |
           mkdir -p app/src/main/assets
           rm -f app/src/main/assets/bandnav11.rpk
 
           mkdir -p vela-bandnav-app/sign/release vela-bandnav-app/sign/debug
-          if [ ! -s vela-bandnav-app/sign/release/private.pem ] || [ ! -s vela-bandnav-app/sign/release/certificate.pem ]; then
+          # Export the exact same RSA key & X.509 certificate from debug.keystore
+          # so the Android APK and Vela QuickApp (.rpk) share the identical SHA-256 fingerprint
+          rm -f /tmp/vela_keystore.p12
+          if keytool -importkeystore \
+            -srckeystore debug.keystore \
+            -srcstorepass android \
+            -srcalias androiddebugkey \
+            -destkeystore /tmp/vela_keystore.p12 \
+            -deststoretype PKCS12 \
+            -deststorepass android \
+            -noprompt && \
+            openssl pkcs12 -in /tmp/vela_keystore.p12 -nocerts -nodes -passin pass:android \
+              -out vela-bandnav-app/sign/release/private.pem && \
+            openssl pkcs12 -in /tmp/vela_keystore.p12 -clcerts -nokeys -passin pass:android \
+              -out vela-bandnav-app/sign/release/certificate.pem; then
+            echo "Exported Vela RPK signing keypair matching Android debug.keystore"
+          else
             openssl req -newkey rsa:2048 -nodes \
               -keyout vela-bandnav-app/sign/release/private.pem \
               -x509 -days 3650 \
               -out vela-bandnav-app/sign/release/certificate.pem \
               -subj "/CN=BandNav11/O=BandNav/C=VN"
           fi
+          rm -f /tmp/vela_keystore.p12
           cp -f vela-bandnav-app/sign/release/private.pem vela-bandnav-app/sign/debug/private.pem
           cp -f vela-bandnav-app/sign/release/certificate.pem vela-bandnav-app/sign/debug/certificate.pem
 

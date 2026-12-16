@@ -193,6 +193,14 @@ fun BandNavApp(
         }
     }
 
+    val pickMiFitnessLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.parseMiFitnessLogUri(uri)
+        }
+    }
+
     fun requestBlePermissions() {
         val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(
@@ -371,7 +379,30 @@ fun BandNavApp(
                                                 snackbarHostState.showSnackbar("Không thể mở Google Maps trên thiết bị này")
                                             }
                                         }
-                                    }
+                                    },
+                                    onPickMiFitnessLogFile = {
+                                        pickMiFitnessLogLauncher.launch(
+                                            arrayOf(
+                                                "application/zip",
+                                                "application/x-zip-compressed",
+                                                "application/octet-stream",
+                                                "text/plain",
+                                                "*/*"
+                                            )
+                                        )
+                                    },
+                                    onSelectExtractedMiBand = { device ->
+                                        viewModel.applyExtractedMiBand(device)
+                                        scope.launch {
+                                            val suffix = if (!device.authKeyHex.isNullOrBlank()) {
+                                                " & đã tự điền AuthKey"
+                                            } else {
+                                                ""
+                                            }
+                                            snackbarHostState.showSnackbar("Đã chọn ${device.deviceName}$suffix")
+                                        }
+                                    },
+                                    onResetMiFitnessLogResult = viewModel::resetMiFitnessLogResult
                                 )
                             }
 

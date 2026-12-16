@@ -7,21 +7,24 @@
       src="{{ frameSrc }}"
     ></image>
 
-    <!-- Native AMOLED Dark Map HUD Fallback when waiting for frame image -->
-    <div else class="hud-fallback">
+    <!-- Native AMOLED Dark Map HUD tuned for Xiaomi Smart Band 11 (212x520) -->
+    <div else class="hud-fallback" @click="onTapRefresh">
       <text class="clock">{{ clock }}</text>
 
       <div class="speed-badge">
         <text class="speed-text">{{ speedLimit }}</text>
       </div>
 
-      <div class="center-info">
-        <text class="arrow-glyph">{{ glyph }}</text>
+      <div class="nav-card">
+        <image class="arrow-icon" src="{{ arrowIcon }}"></image>
         <text class="distance-text">{{ distance }}</text>
         <text class="road-text">{{ road }}</text>
+        <text if="{{ etaText }}" class="eta-text">{{ etaText }}</text>
       </div>
 
-      <text class="status-pill">{{ connStatus }}</text>
+      <div class="status-box">
+        <text class="{{ isConnected ? 'status-pill-ok' : 'status-pill' }}">{{ connStatus }}</text>
+      </div>
     </div>
   </div>
 </template>
@@ -35,22 +38,32 @@ import app from '@system.app'
 export default {
   private: {
     conn: null,
-    clock: '12:43',
+    clockTimer: null,
+    isConnected: false,
+    clock: '00:00',
     speedLimit: '50',
-    glyph: '↰',
-    distance: '20 m',
-    road: 'Đang chờ Google Maps…',
-    connStatus: 'Chờ kết nối BandNav 11',
+    arrowIcon: '/common/arrow_straight.png',
+    distance: 'Sẵn sàng',
+    road: 'Mở Google Maps trên điện thoại',
+    etaText: '',
+    connStatus: 'Chờ tín hiệu BandNav 11',
     frameSrc: ''
   },
 
   onInit() {
     this.updateLocalClock()
+    this.clockTimer = setInterval(() => {
+      this.updateLocalClock()
+    }, 15000)
     this.keepAwake(true)
     this.initInterconnect()
   },
 
   onDestroy() {
+    if (this.clockTimer) {
+      clearInterval(this.clockTimer)
+      this.clockTimer = null
+    }
     this.keepAwake(false)
   },
 
@@ -72,18 +85,85 @@ export default {
   initInterconnect() {
     try {
       this.conn = interconnect.instance()
+      this.conn.getReadyState({
+        success: (data) => {
+          if (data && data.status === 1) {
+            this.isConnected = true
+            this.connStatus = 'Đã kết nối BandNav 11'
+          } else {
+            this.isConnected = false
+            this.connStatus = 'Chờ kết nối BandNav 11'
+          }
+        },
+        fail: () => {
+          this.isConnected = false
+          this.connStatus = 'Chờ kết nối BandNav 11'
+        }
+      })
       this.conn.onopen = () => {
+        this.isConnected = true
         this.connStatus = 'Đã kết nối BandNav 11'
       }
       this.conn.onclose = () => {
-        this.connStatus = 'Mất kết nối điện thoại'
+        this.isConnected = false
+        this.connStatus = 'Chờ tín hiệu BandNav 11'
+      }
+      this.conn.onerror = () => {
+        this.isConnected = false
+        this.connStatus = 'Chờ kết nối BandNav 11'
       }
       this.conn.onmessage = (event) => {
+        this.isConnected = true
         this.handleIncomingPayload(event.data)
       }
     } catch (e) {
-      this.connStatus = 'Lỗi Interconnect'
+      this.isConnected = false
+      this.connStatus = 'Chế độ chờ dẫn đường'
     }
+  },
+
+  onTapRefresh() {
+    this.updateLocalClock()
+    if (this.conn) {
+      try {
+        this.conn.getReadyState({
+          success: (data) => {
+            if (data && data.status === 1) {
+              this.isConnected = true
+              this.connStatus = 'Đã kết nối BandNav 11'
+            }
+          }
+        })
+      } catch (e) {
+        // Ignore
+      }
+    }
+  },
+
+  resolveArrowIcon(maneuver, glyph) {
+    const m = (maneuver || '').toUpperCase()
+    if (m === 'LEFT' || m === 'SHARP_LEFT' || glyph === '↰' || glyph === '←') {
+      return '/common/arrow_left.png'
+    }
+    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || glyph === '↱' || glyph === '→') {
+      return '/common/arrow_right.png'
+    }
+    if (m === 'SLIGHT_LEFT' || glyph === '↖') {
+      return '/common/arrow_slight_left.png'
+    }
+    if (m === 'SLIGHT_RIGHT' || glyph === '↗') {
+      return '/common/arrow_slight_right.png'
+    }
+    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') {
+      return '/common/arrow_uturn.png'
+    }
+    if (m === 'ROUNDABOUT' || glyph === '⟳') {
+      return '/common/arrow_roundabout.png'
+    }
+    if (m === 'ARRIVED' || glyph === '✓') {
+      return '/common/arrow_arrived.png'
+    }
+    return '/common/arrow_straight.png'
   },
 
   handleIncomingPayload(rawData) {
@@ -92,14 +172,15 @@ export default {
       if (!payload || payload.type !== 'nav_frame') return
 
       if (payload.clk) this.clock = payload.clk
-      if (payload.glyph) this.glyph = payload.glyph
+      this.arrowIcon = this.resolveArrowIcon(payload.maneuver, payload.glyph)
       if (payload.d) this.distance = payload.d
       if (payload.r) this.road = payload.r
       if (payload.lim) this.speedLimit = String(payload.lim)
+      if (payload.eta) this.etaText = `ETA ${payload.eta}`
       if (payload.img) {
         this.frameSrc = `data:image/jpeg;base64,${payload.img}`
       }
-      this.connStatus = payload.eta ? `ETA ${payload.eta}` : 'Đang dẫn đường'
+      this.connStatus = payload.eta ? `Đang dẫn đường • ${payload.eta}` : 'Đang dẫn đường'
 
       if (payload.vib) {
         vibrator.vibrate({ mode: 'short' })
@@ -136,33 +217,31 @@ export default {
 .hud-fallback {
   width: 212px;
   height: 520px;
-  background-color: #16191e;
+  background-color: #0b0e14;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding-top: 26px;
+  padding-top: 28px;
   padding-bottom: 34px;
-  padding-left: 14px;
-  padding-right: 14px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 .clock {
   color: #ffffff;
-  font-size: 24px;
+  font-size: 26px;
   font-weight: bold;
 }
 
 .speed-badge {
-  width: 52px;
-  height: 52px;
-  border-radius: 26px;
+  width: 54px;
+  height: 54px;
+  border-radius: 27px;
   background-color: #ffffff;
   border-width: 5px;
   border-color: #dc2626;
   align-items: center;
   justify-content: center;
-  align-self: flex-start;
-  margin-left: 6px;
 }
 
 .speed-text {
@@ -171,33 +250,65 @@ export default {
   font-weight: bold;
 }
 
-.center-info {
+.nav-card {
+  width: 188px;
+  background-color: #151b26;
+  border-radius: 24px;
+  border-width: 1px;
+  border-color: #243044;
   flex-direction: column;
   align-items: center;
+  padding-top: 18px;
+  padding-bottom: 18px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
-.arrow-glyph {
-  color: #2563eb;
-  font-size: 62px;
-  font-weight: bold;
+.arrow-icon {
+  width: 78px;
+  height: 78px;
+  object-fit: contain;
 }
 
 .distance-text {
   color: #ffffff;
-  font-size: 34px;
+  font-size: 30px;
   font-weight: bold;
-  margin-top: 6px;
+  margin-top: 10px;
+  text-align: center;
 }
 
 .road-text {
-  color: #e5e7eb;
-  font-size: 18px;
+  color: #cbd5e1;
+  font-size: 16px;
   text-align: center;
   margin-top: 6px;
 }
 
+.eta-text {
+  color: #38bdf8;
+  font-size: 15px;
+  font-weight: bold;
+  margin-top: 8px;
+  text-align: center;
+}
+
+.status-box {
+  width: 188px;
+  align-items: center;
+  justify-content: center;
+}
+
 .status-pill {
   color: #93c5fd;
-  font-size: 14px;
+  font-size: 13px;
+  text-align: center;
+}
+
+.status-pill-ok {
+  color: #4ade80;
+  font-size: 13px;
+  font-weight: bold;
+  text-align: center;
 }
 </style>

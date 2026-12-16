@@ -74,6 +74,7 @@ import com.example.model.BandScreenProfile
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.ui.BandNavUiState
+import com.example.ui.components.MiFitnessLogGuideSheetContent
 import com.example.ui.components.WatchSetupWizardContent
 import com.example.ui.theme.BadgeBlue
 import com.example.ui.theme.BadgeGray
@@ -82,6 +83,7 @@ import com.example.ui.theme.BadgeIndigo
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.XiaomiOrange
+import com.example.util.ExtractedMiBandInfo
 import com.example.util.GitHubReleaseInfo
 import com.example.util.UpdateCheckResult
 
@@ -108,11 +110,15 @@ fun WatchDashboardScreen(
     onExportRpkFile: () -> Unit,
     onRenderAndSendTest: () -> Unit,
     onLaunchGoogleMaps: () -> Unit,
+    onPickMiFitnessLogFile: () -> Unit,
+    onSelectExtractedMiBand: (ExtractedMiBandInfo) -> Unit,
+    onResetMiFitnessLogResult: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showBandsSheet by remember { mutableStateOf(false) }
     var showGuideSheet by remember { mutableStateOf(false) }
     var showSetupWizard by remember { mutableStateOf(false) }
+    var showMiFitnessLogGuide by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     val connected = uiState.connectionState as? BleConnectionState.Connected
@@ -587,7 +593,12 @@ fun WatchDashboardScreen(
                     showBandsSheet = false
                 },
                 onRequestBlePermissions = onRequestBlePermissions,
-                onRequestEnableBluetooth = onRequestEnableBluetooth
+                onRequestEnableBluetooth = onRequestEnableBluetooth,
+                onOpenMiFitnessLogGuide = {
+                    showBandsSheet = false
+                    onResetMiFitnessLogResult()
+                    showMiFitnessLogGuide = true
+                }
             )
         }
     }
@@ -614,12 +625,37 @@ fun WatchDashboardScreen(
                 onInstallRpkToBand = onInstallRpkToBand,
                 onExportRpkFile = onExportRpkFile,
                 onOpenMiFitness = onOpenMiFitness,
+                onOpenMiFitnessLogGuide = {
+                    onResetMiFitnessLogResult()
+                    showMiFitnessLogGuide = true
+                },
                 onRenderAndSendTest = onRenderAndSendTest,
                 onLaunchGoogleMaps = {
                     showSetupWizard = false
                     onLaunchGoogleMaps()
                 },
                 onFinish = { showSetupWizard = false }
+            )
+        }
+    }
+
+    // Interactive 5-Step Mi Fitness Log Extractor Sheet (Download/wearablelog/*.zip -> AuthKey + MAC)
+    if (showMiFitnessLogGuide) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMiFitnessLogGuide = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            MiFitnessLogGuideSheetContent(
+                parseResult = uiState.miFitnessLogResult,
+                onPickLogFile = onPickMiFitnessLogFile,
+                onOpenMiFitness = onOpenMiFitness,
+                onSelectExtractedDevice = { device ->
+                    onSelectExtractedMiBand(device)
+                    showMiFitnessLogGuide = false
+                },
+                onDismiss = { showMiFitnessLogGuide = false }
             )
         }
     }
@@ -810,7 +846,8 @@ private fun BandsScannerSheetContent(
     onToggleXiaomiFilter: (Boolean) -> Unit,
     onConnectDevice: (BleDeviceItem) -> Unit,
     onRequestBlePermissions: () -> Unit,
-    onRequestEnableBluetooth: () -> Unit
+    onRequestEnableBluetooth: () -> Unit,
+    onOpenMiFitnessLogGuide: () -> Unit
 ) {
     val filterXiaomi = uiState.preferences.xiaomiFilterOnly
     val allDevices = (uiState.bondedDevices + uiState.scannedDevices)
@@ -828,6 +865,21 @@ private fun BandsScannerSheetContent(
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
+
+        FilledTonalButton(
+            onClick = onOpenMiFitnessLogGuide,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("sheet_mifitness_log_extract_button"),
+            shape = RoundedCornerShape(50)
+        ) {
+            Text(
+                text = "Lấy nhật ký từ Mi Fitness (Tự lấy AuthKey)",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         if (!uiState.readiness.bluetoothPermissionsGranted) {
             Button(

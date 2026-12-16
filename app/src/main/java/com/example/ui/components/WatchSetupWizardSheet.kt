@@ -47,7 +47,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +93,7 @@ fun WatchSetupWizardContent(
     onInstallRpkToBand: (String) -> Unit,
     onExportRpkFile: () -> Unit,
     onOpenMiFitness: () -> Unit,
+    onOpenMiFitnessLogGuide: () -> Unit,
     onRenderAndSendTest: () -> Unit,
     onLaunchGoogleMaps: () -> Unit,
     onFinish: () -> Unit
@@ -117,6 +120,14 @@ fun WatchSetupWizardContent(
 
     var authKeyDraft by remember { mutableStateOf(uiState.preferences.xiaomiAuthKey) }
     var showKeyPlain by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.preferences.xiaomiAuthKey) {
+        if (uiState.preferences.xiaomiAuthKey.isNotBlank() &&
+            uiState.preferences.xiaomiAuthKey != authKeyDraft
+        ) {
+            authKeyDraft = uiState.preferences.xiaomiAuthKey
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -584,6 +595,23 @@ fun WatchSetupWizardContent(
                     }
                 }
 
+                FilledTonalButton(
+                    onClick = onOpenMiFitnessLogGuide,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("wizard_extract_mifitness_log_button"),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Tự lấy AuthKey từ nhật ký Mi Fitness",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 val clipboardManager = LocalClipboardManager.current
                 val cleanedKey = authKeyDraft.trim().replace(" ", "")
                 val keyValid = cleanedKey.length == 32 && cleanedKey.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
@@ -599,7 +627,7 @@ fun WatchSetupWizardContent(
                         Text(
                             text = when {
                                 keyValid -> "✓ AuthKey hợp lệ (32 ký tự hex)"
-                                cleanedKey.isEmpty() -> "Lấy qua Notify for Xiaomi / Mi Cloud Extractor rồi bấm biểu tượng Dán"
+                                cleanedKey.isEmpty() -> "Nhấn nút trên để lấy từ tệp wearablelog/*.zip hoặc dán trực tiếp"
                                 else -> "Đã nhập ${cleanedKey.length}/32 ký tự hex"
                             },
                             color = if (keyValid) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant

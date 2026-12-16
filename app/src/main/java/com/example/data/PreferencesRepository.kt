@@ -111,7 +111,9 @@ class PreferencesRepository(private val context: Context) {
             lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS],
             savedPlaces = places,
             interfaceConfig = interfaceConfig,
-            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]
+                ?.takeIf { it.isNotBlank() }
+                ?: BandNavPreferences.DEFAULT_GITHUB_REPO,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             xiaomiAuthKey = prefs[Keys.XIAOMI_AUTH_KEY].orEmpty(),
             bandScreenProfile = screenProfile

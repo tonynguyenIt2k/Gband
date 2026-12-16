@@ -171,8 +171,12 @@ data class BandNavPreferences(
     val lastDeviceAddress: String? = null,
     val savedPlaces: List<String> = emptyList(),
     val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig(),
-    val githubRepoSlug: String = "",
+    val githubRepoSlug: String = DEFAULT_GITHUB_REPO,
     val autoCheckUpdates: Boolean = true,
     val xiaomiAuthKey: String = "",
     val bandScreenProfile: BandScreenProfile = BandScreenProfile.BAND_11
-)
+) {
+    companion object {
+        const val DEFAULT_GITHUB_REPO = "tonynguyenIt2k/Gband"
+    }
+}

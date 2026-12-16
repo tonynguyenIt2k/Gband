@@ -377,7 +377,7 @@ fun SettingsScreen(
                                             )
                                         }
                                         Text(
-                                            text = "Nhấn để trình duyệt tải thẳng tệp APK mới, sau đó chạm vào thông báo tải xong để cập nhật đè mà không mất cài đặt.",
+                                            text = "Nhấn để trình duyệt tải thẳng tệp APK mới rồi chạm để cập nhật đè. Nếu Android báo \"gói xung đột\" do khác chữ ký bản cũ, hãy gỡ bản cũ 1 lần rồi cài lại — từ bản sau sẽ cập nhật đè trực tiếp.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                                         )

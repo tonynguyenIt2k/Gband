@@ -27,23 +27,37 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
+      - name: Cache CI debug keystore fallback
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: bandnav11-ci-debug-keystore-v1
+
       - name: Restore consistent debug keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.BANDNAV_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          if [ -s debug.keystore.base64 ]; then
+            echo "Using repository debug.keystore.base64 (consistent with AI Studio)"
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ -n "$SECRET_KEYSTORE_B64" ]; then
+            echo "Using BANDNAV_KEYSTORE_BASE64 repository secret"
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > debug.keystore
+          elif [ -s debug.keystore ]; then
+            echo "Reusing cached CI debug.keystore"
+          else
+            echo "Generating new CI debug.keystore (will be cached for future builds)"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|SHA1:" || true
 
       - name: Compute version metadata
         id: version

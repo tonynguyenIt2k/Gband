@@ -37,6 +37,7 @@
     <!-- Scoped package visibility for Google Maps and Xiaomi companion apps -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.xiaomi.wearable" />
         <package android:name="com.mi.health" />
         <package android:name="com.xiaomi.hm.health" />
         <intent>

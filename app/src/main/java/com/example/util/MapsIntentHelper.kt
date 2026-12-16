@@ -12,7 +12,8 @@ import com.example.service.MapsNotificationListenerService
 object MapsIntentHelper {
 
     const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
-    const val MI_FITNESS_PACKAGE = "com.mi.health"
+    const val MI_FITNESS_GLOBAL_PACKAGE = "com.xiaomi.wearable"
+    const val MI_FITNESS_CN_PACKAGE = "com.mi.health"
     const val ZEPP_LIFE_PACKAGE = "com.xiaomi.hm.health"
 
     fun isGoogleMapsInstalled(context: Context): Boolean {
@@ -20,7 +21,8 @@ object MapsIntentHelper {
     }
 
     fun isMiFitnessInstalled(context: Context): Boolean {
-        return isPackageInstalled(context, MI_FITNESS_PACKAGE) ||
+        return isPackageInstalled(context, MI_FITNESS_GLOBAL_PACKAGE) ||
+            isPackageInstalled(context, MI_FITNESS_CN_PACKAGE) ||
             isPackageInstalled(context, ZEPP_LIFE_PACKAGE)
     }
 
@@ -96,19 +98,18 @@ object MapsIntentHelper {
     }
 
     fun openMiFitnessApp(context: Context): Boolean {
-        val targetPkg = when {
-            isPackageInstalled(context, MI_FITNESS_PACKAGE) -> MI_FITNESS_PACKAGE
-            isPackageInstalled(context, ZEPP_LIFE_PACKAGE) -> ZEPP_LIFE_PACKAGE
-            else -> null
+        val candidates = listOf(
+            MI_FITNESS_GLOBAL_PACKAGE,
+            MI_FITNESS_CN_PACKAGE,
+            ZEPP_LIFE_PACKAGE
+        )
+        val launchIntent = candidates.firstNotNullOfOrNull { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg)
         }
-        val intent = if (targetPkg != null) {
-            context.packageManager.getLaunchIntentForPackage(targetPkg)
-        } else {
-            Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://play.google.com/store/apps/details?id=$MI_FITNESS_PACKAGE")
-            )
-        } ?: return false
+        val intent = launchIntent ?: Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=$MI_FITNESS_GLOBAL_PACKAGE")
+        )
 
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {

@@ -32,14 +32,26 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
+import com.example.map.GeoPoint
+import com.example.map.InAppNavigationState
+import com.example.map.InAppRoutingEngine
+import com.example.map.LiveLocationTracker
+import com.example.map.PlaceSearchResult
+import com.example.map.TrackedLocation
+import com.example.model.TravelMode
+import java.util.Calendar
+import kotlin.math.roundToInt
+
 class BandNavRepository(private val appContext: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val logIdGen = AtomicLong(1L)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val etaClockFormat = SimpleDateFormat("H:mm", Locale.getDefault())
 
     val preferencesRepository = PreferencesRepository(appContext)
     val mirrorNotifier = BandMirrorNotifier(appContext)
+    val locationTracker = LiveLocationTracker(appContext)
 
     val preferences: StateFlow<BandNavPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -74,6 +86,9 @@ class BandNavRepository(private val appContext: Context) {
     private val _currentNavigation = MutableStateFlow(NavigationStep(isActive = false))
     val currentNavigation: StateFlow<NavigationStep> = _currentNavigation.asStateFlow()
 
+    private val _inAppNavigation = MutableStateFlow(InAppNavigationState())
+    val inAppNavigation: StateFlow<InAppNavigationState> = _inAppNavigation.asStateFlow()
+
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
 
@@ -82,6 +97,241 @@ class BandNavRepository(private val appContext: Context) {
 
     private var lastForwardedKey: String = ""
     private var lastForwardedTimeMs: Long = 0L
+    private var lastReverseGeocodedPoint: GeoPoint? = null
+
+    init {
+        scope.launch {
+            locationTracker.location.collect { tracked ->
+                if (tracked != null) {
+                    onLocationUpdated(tracked)
+                }
+            }
+        }
+    }
+
+    fun startLocationTrackingIfPermitted() {
+        if (locationTracker.hasLocationPermission()) {
+            locationTracker.startTracking()
+        }
+    }
+
+    fun stopLocationTracking() {
+        locationTracker.stopTracking()
+    }
+
+    private fun onLocationUpdated(tracked: TrackedLocation) {
+        val currentState = _inAppNavigation.value
+        _inAppNavigation.value = currentState.copy(currentLocation = tracked)
+
+        // Reverse-geocode current address when user moves > 150m or on first GPS lock
+        val prevGeo = lastReverseGeocodedPoint
+        if (prevGeo == null || InAppRoutingEngine.distanceMeters(prevGeo, tracked.point) > 150.0) {
+            lastReverseGeocodedPoint = tracked.point
+            scope.launch {
+                val addr = InAppRoutingEngine.reverseGeocode(tracked.point)
+                if (!addr.isNullOrBlank()) {
+                    _inAppNavigation.value = _inAppNavigation.value.copy(currentAddressText = addr)
+                }
+            }
+        }
+
+        // Advance active in-app turn-by-turn route based on real GPS movement
+        val route = currentState.route
+        if (currentState.isNavigating && route != null && route.steps.isNotEmpty()) {
+            var stepIdx = currentState.currentStepIndex.coerceIn(0, route.steps.lastIndex)
+            val nextIdx = (stepIdx + 1).coerceAtMost(route.steps.lastIndex)
+            val nextTurnTarget = route.steps[nextIdx].location
+            val distToNextTurn = InAppRoutingEngine.distanceMeters(tracked.point, nextTurnTarget).roundToInt()
+
+            if (stepIdx < route.steps.lastIndex && distToNextTurn <= 28) {
+                stepIdx += 1
+            }
+
+            val distToDest = InAppRoutingEngine.distanceMeters(tracked.point, route.destination).roundToInt()
+            val remainingDist = distToDest.coerceAtLeast(0)
+            val avgSpeedMps = ((tracked.speedKmh ?: 28).coerceAtLeast(10)) / 3.6
+            val remainingSec = (remainingDist / avgSpeedMps).roundToInt().coerceAtLeast(60)
+            val etaClock = computeEtaClock(remainingSec)
+
+            val updatedStep = route.steps[stepIdx]
+            val turnDistDisplay = if (stepIdx < route.steps.lastIndex) {
+                InAppRoutingEngine.distanceMeters(tracked.point, route.steps[stepIdx + 1].location).roundToInt()
+            } else {
+                remainingDist
+            }
+
+            _inAppNavigation.value = _inAppNavigation.value.copy(
+                currentStepIndex = stepIdx,
+                distanceToNextTurnMeters = turnDistDisplay,
+                remainingDistanceMeters = remainingDist,
+                remainingDurationSeconds = remainingSec,
+                etaClockText = etaClock
+            )
+
+            publishInAppStepToBand(
+                maneuver = updatedStep.maneuver,
+                distanceMeters = turnDistDisplay,
+                instruction = updatedStep.instructionVi,
+                roadName = updatedStep.roadName,
+                remainingDistanceMeters = remainingDist,
+                remainingSeconds = remainingSec
+            )
+        }
+    }
+
+    suspend fun searchPlaces(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _inAppNavigation.value = _inAppNavigation.value.copy(
+                searchResults = emptyList(),
+                isSearchingPlaces = false
+            )
+            return
+        }
+        _inAppNavigation.value = _inAppNavigation.value.copy(isSearchingPlaces = true)
+        val bias = _inAppNavigation.value.currentLocation?.point ?: GeoPoint.DEFAULT_VIETNAM
+        val results = InAppRoutingEngine.searchPlaces(trimmed, bias)
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            searchResults = results,
+            isSearchingPlaces = false
+        )
+    }
+
+    fun clearSearchResults() {
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            searchResults = emptyList(),
+            isSearchingPlaces = false
+        )
+    }
+
+    suspend fun startInAppNavigationTo(
+        place: PlaceSearchResult,
+        travelMode: TravelMode
+    ): Boolean {
+        startLocationTrackingIfPermitted()
+        val origin = _inAppNavigation.value.currentLocation?.point ?: GeoPoint.DEFAULT_VIETNAM
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            isCalculatingRoute = true,
+            routeError = null,
+            searchResults = emptyList()
+        )
+        val result = InAppRoutingEngine.computeRoute(
+            origin = origin,
+            destination = place.point,
+            destinationName = place.shortName,
+            travelMode = travelMode
+        )
+        return result.fold(
+            onSuccess = { route ->
+                val firstStep = route.steps.first()
+                val firstDist = firstStep.distanceMeters
+                val etaClock = computeEtaClock(route.totalDurationSeconds)
+                _inAppNavigation.value = _inAppNavigation.value.copy(
+                    isNavigating = true,
+                    isCalculatingRoute = false,
+                    routeError = null,
+                    route = route,
+                    currentStepIndex = 0,
+                    distanceToNextTurnMeters = firstDist,
+                    remainingDistanceMeters = route.totalDistanceMeters,
+                    remainingDurationSeconds = route.totalDurationSeconds,
+                    etaClockText = etaClock
+                )
+                publishInAppStepToBand(
+                    maneuver = firstStep.maneuver,
+                    distanceMeters = firstDist,
+                    instruction = firstStep.instructionVi,
+                    roadName = firstStep.roadName,
+                    remainingDistanceMeters = route.totalDistanceMeters,
+                    remainingSeconds = route.totalDurationSeconds,
+                    forceDispatch = true
+                )
+                appendLog(
+                    "BandNav Map",
+                    "Bắt đầu chỉ đường đến ${route.destinationName} (${InAppRoutingEngine.formatDistanceVi(route.totalDistanceMeters)})",
+                    true
+                )
+                true
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Không tìm được tuyến đường"
+                _inAppNavigation.value = _inAppNavigation.value.copy(
+                    isCalculatingRoute = false,
+                    routeError = msg
+                )
+                appendLog("BandNav Map", msg, false)
+                false
+            }
+        )
+    }
+
+    fun stopInAppNavigation() {
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            isNavigating = false,
+            route = null,
+            currentStepIndex = 0,
+            distanceToNextTurnMeters = 0,
+            remainingDistanceMeters = 0,
+            remainingDurationSeconds = 0,
+            etaClockText = "",
+            routeError = null
+        )
+        _currentNavigation.value = NavigationStep(isActive = false)
+        mirrorNotifier.clearMirrorNotification()
+        lastForwardedKey = ""
+        appendLog("BandNav Map", "Đã dừng chỉ dẫn trực tiếp", true)
+    }
+
+    fun toggleMapVoiceMuted() {
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            voiceMuted = !_inAppNavigation.value.voiceMuted
+        )
+    }
+
+    fun toggleMapDarkMode() {
+        _inAppNavigation.value = _inAppNavigation.value.copy(
+            mapDarkMode = !_inAppNavigation.value.mapDarkMode
+        )
+    }
+
+    private fun computeEtaClock(remainingSeconds: Int): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.SECOND, remainingSeconds.coerceAtLeast(60))
+        return etaClockFormat.format(cal.time)
+    }
+
+    private fun publishInAppStepToBand(
+        maneuver: ManeuverType,
+        distanceMeters: Int,
+        instruction: String,
+        roadName: String,
+        remainingDistanceMeters: Int,
+        remainingSeconds: Int,
+        forceDispatch: Boolean = false
+    ) {
+        val step = NavigationStep(
+            maneuver = maneuver,
+            distanceText = InAppRoutingEngine.formatDistanceVi(distanceMeters),
+            distanceMeters = distanceMeters,
+            instruction = instruction,
+            roadName = roadName,
+            etaText = InAppRoutingEngine.formatDurationVi(remainingSeconds),
+            remainingDistance = InAppRoutingEngine.formatDistanceVi(remainingDistanceMeters),
+            isActive = true,
+            isTestPayload = false
+        )
+        _currentNavigation.value = step
+
+        val prefs = preferences.value
+        val dedupKey = "${step.maneuver.name}|${step.distanceText}|${step.instruction}"
+        val now = System.currentTimeMillis()
+        if (!forceDispatch && dedupKey == lastForwardedKey && (now - lastForwardedTimeMs) < 4000L) {
+            return
+        }
+        lastForwardedKey = dedupKey
+        lastForwardedTimeMs = now
+        dispatchStepToBand(step, prefs)
+    }
 
     fun setListenerServiceBound(bound: Boolean) {
         _listenerConnected.value = bound
@@ -108,7 +358,7 @@ class BandNavRepository(private val appContext: Context) {
 
     fun onGoogleMapsNavigationEnded() {
         val current = _currentNavigation.value
-        if (current.isActive && !current.isTestPayload) {
+        if (current.isActive && !current.isTestPayload && !_inAppNavigation.value.isNavigating) {
             _currentNavigation.value = NavigationStep(isActive = false)
             mirrorNotifier.clearMirrorNotification()
             lastForwardedKey = ""
@@ -299,7 +549,10 @@ class BandNavRepository(private val appContext: Context) {
     }
 
     suspend fun installBundledRpk(authKeyHex: String) {
-        velaInstaller.installBundledRpkOverBle(authKeyHex)
+        velaInstaller.installBundledRpkOverBle(
+            authKeyHex = authKeyHex,
+            targetMacAddress = preferences.value.lastDeviceAddress
+        )
     }
 
     suspend fun exportBundledRpk(uri: Uri): Boolean {

@@ -78,7 +78,12 @@ class VelaQuickAppInstaller(
         _installState.value = RpkInstallState.Idle
     }
 
-    suspend fun installBundledRpkOverBle(authKeyHex: String) = withContext(Dispatchers.IO) {
+    private val sppTransport = MiBandSppTransport(context, onLog)
+
+    suspend fun installBundledRpkOverBle(
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ) = withContext(Dispatchers.IO) {
         val rpkBytes = try {
             context.assets.open(BUNDLED_RPK_ASSET).use { it.readBytes() }
         } catch (_: Exception) {
@@ -88,44 +93,76 @@ class VelaQuickAppInstaller(
             return@withContext
         }
 
-        val conn = bleManager.connectionState.value
-        if (conn !is BleConnectionState.Connected) {
-            _installState.value = RpkInstallState.NeedsCompanionFallback(
-                "Chưa kết nối Bluetooth BLE tới Xiaomi Smart Band 11. Hãy quét & kết nối ở Bước 2 trước."
-            )
-            onLog("Vela RPK", "Chưa kết nối Mi Band 11 để truyền .rpk", false)
-            return@withContext
-        }
-
         val cleanedKey = authKeyHex.trim().replace(" ", "")
         if (!isValidAuthKey(cleanedKey)) {
             _installState.value = RpkInstallState.NeedsCompanionFallback(
-                "AuthKey chưa hợp lệ (cần đúng 32 ký tự hex từ tài khoản Xiaomi/Mi Fitness)."
+                "Chưa có AuthKey 32 ký tự hex từ nhật ký Mi Fitness. Hãy chọn tệp wearablelog/*.zip trước để tự động điền AuthKey."
             )
             onLog("Vela Auth", "Xiaomi AuthKey không đúng định dạng 32 ký tự hex", false)
             return@withContext
         }
 
-        _installState.value = RpkInstallState.Authenticating("Đang kiểm tra kênh Xiaomi Vela (FE95) trên ${conn.deviceName}…")
-        onLog("Vela Auth", "Bắt đầu kiểm tra kênh Vela (FE95) tới ${conn.deviceName}", true)
+        val conn = bleManager.connectionState.value
+        val resolvedMac = when (conn) {
+            is BleConnectionState.Connected -> conn.address
+            is BleConnectionState.CompanionBridge -> conn.address
+            else -> targetMacAddress?.trim().orEmpty()
+        }
+        val resolvedName = when (conn) {
+            is BleConnectionState.Connected -> conn.deviceName
+            is BleConnectionState.CompanionBridge -> conn.deviceName
+            else -> resolvedMac.ifBlank { "Mi Band 11" }
+        }
 
-        val channel = bleManager.findVelaTransferChannel()
-        if (channel == null) {
-            val gattSummary = bleManager.getDiscoveredGattSummary()
-            val hasFdabOnly = gattSummary.contains("FDAB", ignoreCase = true) &&
-                !gattSummary.contains("FE95", ignoreCase = true)
-            val detail = buildString {
-                if (hasFdabOnly) {
-                    append("${conn.deviceName} chỉ đang mở dịch vụ Mở khóa Bluetooth (FDAB), chưa mở kênh cài QuickApp (FE95) do Mi Fitness đang giữ độc quyền ")
-                } else {
-                    append("${conn.deviceName} chưa mở kênh ghi QuickApp (FE95/OTA) qua BLE ")
-                }
-                append("(GATT: $gattSummary). ")
-                append("Bạn có thể nhấn \"Lưu file .rpk\" để cài qua Notify for Xiaomi / Mi Band Toolbox, hoặc nhấn \"Tiếp tục\" để đồng bộ chỉ đường Google Maps ngay qua Mi Fitness mà không cần cài .rpk.")
-            }
-            _installState.value = RpkInstallState.NeedsCompanionFallback(detail)
-            onLog("Vela RPK", "Không thấy kênh ghi FE95/OTA ($gattSummary)", false)
+        if (resolvedMac.isBlank()) {
+            _installState.value = RpkInstallState.NeedsCompanionFallback(
+                "Chưa có địa chỉ MAC đồng hồ. Hãy nhập nhật ký Mi Fitness (.zip) hoặc chọn Mi Band 11 trong danh sách Đồng hồ ở gần."
+            )
+            onLog("Vela RPK", "Chưa có MAC/kết nối đồng hồ để truyền .rpk", false)
             return@withContext
+        }
+
+        _installState.value = RpkInstallState.Authenticating("Đang kiểm tra kênh Xiaomi Vela (FE95) trên $resolvedName…")
+        onLog("Vela Auth", "Kiểm tra kênh FE95/SPP tới $resolvedName ($resolvedMac)", true)
+
+        val channel = if (conn is BleConnectionState.Connected) {
+            bleManager.findVelaTransferChannel()
+        } else {
+            null
+        }
+
+        if (channel == null) {
+            // Probe Xiaomi Bluetooth Classic RFCOMM / SPP channel using MAC + AuthKey from wearablelog/*.zip
+            val sppResult = sppTransport.tryInstallRpkOverSpp(
+                macAddress = resolvedMac,
+                authKeyHex = cleanedKey,
+                rpkBytes = rpkBytes,
+                onStatus = { label -> _installState.value = RpkInstallState.Authenticating(label) },
+                onProgress = { sent, total -> _installState.value = RpkInstallState.Transferring(sent, total) }
+            )
+            when (sppResult) {
+                is MiBandSppTransport.SppUploadResult.Success -> {
+                    _installState.value = RpkInstallState.Completed(
+                        "Đã gửi xong bandnav11.rpk (${sppResult.bytesSent} bytes) qua ${sppResult.transportLabel} lên $resolvedName!"
+                    )
+                    return@withContext
+                }
+                is MiBandSppTransport.SppUploadResult.Failed -> {
+                    val gattSummary = if (conn is BleConnectionState.Connected) {
+                        bleManager.getDiscoveredGattSummary()
+                    } else {
+                        "chưa mở BLE GATT"
+                    }
+                    val detail = buildString {
+                        append("Đã có AuthKey & MAC ($resolvedMac) từ nhật ký Mi Fitness, nhưng $resolvedName không mở kênh nạp .rpk trực tiếp cho ứng dụng ngoài ")
+                        append("(BLE: $gattSummary • SPP: ${sppResult.diagnostic}). ")
+                        append("Nhấn \"Lưu file .rpk\" bên dưới rồi cài 1 chạm qua Notify for Xiaomi — gói bandnav11.rpk đã được biên dịch chuẩn cho Mi Band 11!")
+                    }
+                    _installState.value = RpkInstallState.NeedsCompanionFallback(detail)
+                    onLog("Vela RPK", "Cần cài .rpk qua Notify for Xiaomi ($gattSummary)", false)
+                    return@withContext
+                }
+            }
         }
 
         _installState.value = RpkInstallState.Authenticating("Đang xác thực AuthKey qua ${channel.protocolName}…")
@@ -199,7 +236,7 @@ class VelaQuickAppInstaller(
             byteArrayOf(0x03)
         )
         _installState.value = RpkInstallState.Completed(
-            "Đã gửi xong bandnav11.rpk ($totalSize bytes) qua ${channel.protocolName} lên ${conn.deviceName}!"
+            "Đã gửi xong bandnav11.rpk ($totalSize bytes) qua ${channel.protocolName} lên $resolvedName!"
         )
         onLog("Vela RPK", "Truyền thành công bandnav11.rpk ($totalSize bytes) qua ${channel.protocolName}", true)
     }

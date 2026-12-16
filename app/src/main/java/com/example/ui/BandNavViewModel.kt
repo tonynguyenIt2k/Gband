@@ -42,10 +42,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+import com.example.map.InAppNavigationState
+import com.example.map.PlaceSearchResult
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+
 data class SystemReadiness(
     val bluetoothAvailable: Boolean = true,
     val bluetoothEnabled: Boolean = false,
     val bluetoothPermissionsGranted: Boolean = false,
+    val locationPermissionGranted: Boolean = false,
     val notificationListenerGranted: Boolean = false,
     val postNotificationGranted: Boolean = false,
     val googleMapsInstalled: Boolean = false,
@@ -55,6 +61,7 @@ data class SystemReadiness(
 data class BandNavUiState(
     val connectionState: BleConnectionState = BleConnectionState.Disconnected,
     val currentNavigation: NavigationStep = NavigationStep(),
+    val inAppNavigation: InAppNavigationState = InAppNavigationState(),
     val preferences: BandNavPreferences = BandNavPreferences(),
     val scannedDevices: List<BleDeviceItem> = emptyList(),
     val bondedDevices: List<BleDeviceItem> = emptyList(),
@@ -83,6 +90,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     private val _travelMode = MutableStateFlow(TravelMode.MOTORCYCLE)
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     private val _miFitnessLogResult = MutableStateFlow<MiFitnessLogParseResult>(MiFitnessLogParseResult.Idle)
+    private var searchPlacesJob: Job? = null
 
     private val coreFlow = combine(
         repo.connectionState,
@@ -105,7 +113,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.latestRenderedFrame,
         repo.rpkInstallState,
         repo.lastBleError,
-        _miFitnessLogResult
+        _miFitnessLogResult,
+        repo.inAppNavigation
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -118,7 +127,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             latestRenderedFrame = values[7] as RenderedBandFrame?,
             rpkInstallState = values[8] as RpkInstallState,
             lastBleError = values[9] as String?,
-            miFitnessLogResult = values[10] as MiFitnessLogParseResult
+            miFitnessLogResult = values[10] as MiFitnessLogParseResult,
+            inAppNavigation = values[11] as InAppNavigationState
         )
     }
 
@@ -126,6 +136,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         BandNavUiState(
             connectionState = core.connectionState,
             currentNavigation = core.currentNavigation,
+            inAppNavigation = sec.inAppNavigation,
             preferences = core.preferences,
             scannedDevices = core.scannedDevices,
             bondedDevices = core.bondedDevices,
@@ -171,7 +182,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val latestRenderedFrame: RenderedBandFrame?,
         val rpkInstallState: RpkInstallState,
         val lastBleError: String?,
-        val miFitnessLogResult: MiFitnessLogParseResult
+        val miFitnessLogResult: MiFitnessLogParseResult,
+        val inAppNavigation: InAppNavigationState
     )
 
     init {
@@ -187,6 +199,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     fun refreshSystemStatus() {
         _readiness.value = computeReadiness()
         repo.bleManager.refreshBondedDevices()
+        repo.startLocationTrackingIfPermitted()
     }
 
     private fun computeReadiness(): SystemReadiness {
@@ -195,6 +208,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             bluetoothEnabled = repo.bleManager.isBluetoothEnabled(),
             bluetoothPermissionsGranted = repo.bleManager.hasScanPermission() &&
                 repo.bleManager.hasConnectPermission(),
+            locationPermissionGranted = repo.locationTracker.hasLocationPermission(),
             notificationListenerGranted = MapsIntentHelper.isNotificationListenerEnabled(appContext),
             postNotificationGranted = repo.mirrorNotifier.hasPostNotificationPermission(),
             googleMapsInstalled = MapsIntentHelper.isGoogleMapsInstalled(appContext),
@@ -204,6 +218,47 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateDestinationInput(value: String) {
         _destinationInput.value = value
+        searchPlacesJob?.cancel()
+        if (value.trim().length >= 2) {
+            searchPlacesJob = viewModelScope.launch {
+                delay(380L)
+                repo.searchPlaces(value)
+            }
+        } else {
+            repo.clearSearchResults()
+        }
+    }
+
+    fun searchPlacesNow(query: String) {
+        searchPlacesJob?.cancel()
+        searchPlacesJob = viewModelScope.launch {
+            repo.searchPlaces(query)
+        }
+    }
+
+    fun clearPlaceSearch() {
+        searchPlacesJob?.cancel()
+        repo.clearSearchResults()
+    }
+
+    fun startInAppNavigation(place: PlaceSearchResult, onResult: (Boolean) -> Unit = {}) {
+        _destinationInput.value = place.shortName
+        viewModelScope.launch {
+            val ok = repo.startInAppNavigationTo(place, _travelMode.value)
+            onResult(ok)
+        }
+    }
+
+    fun stopInAppNavigation() {
+        repo.stopInAppNavigation()
+    }
+
+    fun toggleMapVoiceMuted() {
+        repo.toggleMapVoiceMuted()
+    }
+
+    fun toggleMapDarkMode() {
+        repo.toggleMapDarkMode()
     }
 
     fun selectTravelMode(mode: TravelMode) {

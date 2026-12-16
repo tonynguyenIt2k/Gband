@@ -66,7 +66,7 @@ class PreferencesRepository(private val context: Context) {
         val deliveryMode = DeliveryMode.entries.firstOrNull { it.name == prefs[Keys.DELIVERY_MODE] }
             ?: DeliveryMode.AUTO_HYBRID
         val themeMode = AppThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] }
-            ?: AppThemeMode.SYSTEM
+            ?: AppThemeMode.DARK
 
         val rawPlaces = prefs[Keys.SAVED_PLACES].orEmpty()
         val places = if (rawPlaces.isBlank()) {

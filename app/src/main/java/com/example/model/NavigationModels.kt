@@ -167,7 +167,7 @@ data class SyncLogEntry(
 
 data class BandNavPreferences(
     val deliveryMode: DeliveryMode = DeliveryMode.AUTO_HYBRID,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val stripDiacritics: Boolean = false,
     val vibrateOnTurn: Boolean = true,
     val autoReconnect: Boolean = true,

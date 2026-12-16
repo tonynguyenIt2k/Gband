@@ -2,11 +2,17 @@
     <string name="app_name">BandNav 11</string>
     <string name="service_notification_listener_label">BandNav 11 — Đồng bộ Google Maps</string>
 
-    <!-- Navigation tabs -->
+    <!-- Navigation tabs (G Navigation style) -->
+    <string name="nav_home">Trang chủ</string>
+    <string name="nav_connect">Kết nối</string>
     <string name="nav_watch">Đồng hồ</string>
     <string name="nav_hub">Dẫn đường</string>
     <string name="nav_devices">Mi Band 11</string>
     <string name="nav_settings">Cài đặt</string>
+    <string name="map_search_placeholder">Bạn muốn đi đâu?</string>
+    <string name="map_live_route_title">Tuyến đường trực tiếp</string>
+    <string name="map_stop_guidance">Dừng chỉ dẫn</string>
+    <string name="map_on_watch">Trên đồng hồ</string>
 
     <!-- Watch dashboard (Screenshot 1) -->
     <string name="watch_title">Đồng hồ</string>

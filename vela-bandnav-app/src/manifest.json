@@ -17,11 +17,17 @@
     },
     {
       "name": "system.brightness"
+    },
+    {
+      "name": "system.app"
     }
   ],
   "config": {
     "logLevel": "log",
     "designWidth": 212
+  },
+  "display": {
+    "backgroundColor": "#000000"
   },
   "router": {
     "entry": "pages/index",

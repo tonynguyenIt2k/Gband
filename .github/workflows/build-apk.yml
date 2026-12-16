@@ -74,11 +74,49 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Bundle Vela QuickApp (.rpk) into Android assets
+      - name: Set up Node.js for Xiaomi Vela (.rpk) build
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Cache Vela RPK signing certificate
+        uses: actions/cache@v4
+        with:
+          path: vela-bandnav-app/sign
+          key: bandnav11-vela-sign-v1
+
+      - name: Compile & Sign Xiaomi Vela QuickApp (.rpk) with aiot-toolkit
         run: |
           mkdir -p app/src/main/assets
           rm -f app/src/main/assets/bandnav11.rpk
-          (cd vela-bandnav-app/src && zip -q -r ../../app/src/main/assets/bandnav11.rpk .)
+
+          mkdir -p vela-bandnav-app/sign/release vela-bandnav-app/sign/debug
+          if [ ! -s vela-bandnav-app/sign/release/private.pem ] || [ ! -s vela-bandnav-app/sign/release/certificate.pem ]; then
+            openssl req -newkey rsa:2048 -nodes \
+              -keyout vela-bandnav-app/sign/release/private.pem \
+              -x509 -days 3650 \
+              -out vela-bandnav-app/sign/release/certificate.pem \
+              -subj "/CN=BandNav11/O=BandNav/C=VN"
+          fi
+          cp -f vela-bandnav-app/sign/release/private.pem vela-bandnav-app/sign/debug/private.pem
+          cp -f vela-bandnav-app/sign/release/certificate.pem vela-bandnav-app/sign/debug/certificate.pem
+
+          COMPILED_RPK=""
+          if (cd vela-bandnav-app && npm install --no-audit --no-fund && (npx aiot release || npx aiot build)); then
+            COMPILED_RPK=$(find vela-bandnav-app/dist vela-bandnav-app/build -maxdepth 3 -name "*.rpk" -type f 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -n "$COMPILED_RPK" ] && [ -s "$COMPILED_RPK" ]; then
+            echo "Using REAL compiled & signed Xiaomi Vela RPK: $COMPILED_RPK"
+            cp -f "$COMPILED_RPK" app/src/main/assets/bandnav11.rpk
+            unzip -l app/src/main/assets/bandnav11.rpk || true
+          else
+            echo "::warning::aiot-toolkit compile did not produce dist/*.rpk; falling back to source package"
+            (cd vela-bandnav-app/src && zip -q -r ../../app/src/main/assets/bandnav11.rpk .)
+          fi
+
+          cp -f app/src/main/assets/bandnav11.rpk "BandNav11-Vela-${{ steps.version.outputs.tag_name }}.rpk"
+          ls -lh app/src/main/assets/bandnav11.rpk
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -106,7 +144,7 @@ jobs:
             aligned.apk
           rm -f aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
-          zip -q -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/
+          zip -q -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/ -x "vela-bandnav-app/node_modules/*" "vela-bandnav-app/sign/*"
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
@@ -114,6 +152,7 @@ jobs:
           name: BandNav11-${{ steps.version.outputs.tag_name }}
           path: |
             BandNav11-${{ steps.version.outputs.tag_name }}.apk
+            BandNav11-Vela-${{ steps.version.outputs.tag_name }}.rpk
             vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip
 
       - name: Publish GitHub Release with APK
@@ -124,4 +163,5 @@ jobs:
           generate_release_notes: true
           files: |
             BandNav11-${{ steps.version.outputs.tag_name }}.apk
+            BandNav11-Vela-${{ steps.version.outputs.tag_name }}.rpk
             vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip

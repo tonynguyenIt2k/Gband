@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -116,6 +118,20 @@ fun LiveDarkMapCanvas(
     }
 
     val bgColor = if (darkMode) Color(0xFF1A1D22) else Color(0xFFEBE8E1)
+    // Hue-preserving dark map matrix (invert + 180° hue-rotate + slate-navy floor):
+    // Keeps rivers deep ocean blue, parks forest green, roads crisp, and street names bright white.
+    val darkTileColorFilter = remember {
+        ColorFilter.colorMatrix(
+            ColorMatrix(
+                floatArrayOf(
+                     0.494f, -1.230f, -0.124f, 0f, 243f,
+                    -0.366f, -0.370f, -0.124f, 0f, 246f,
+                    -0.366f, -1.230f,  0.736f, 0f, 252f,
+                     0.000f,  0.000f,  0.000f, 1f,   0f
+                )
+            )
+        )
+    }
 
     Box(
         modifier = modifier
@@ -148,6 +164,8 @@ fun LiveDarkMapCanvas(
             // Subtle placeholder grid underneath tiles while network loads
             drawSubtleGrid(darkMode)
 
+            val activeTileFilter = if (darkMode) darkTileColorFilter else null
+
             for (tx in startTileX..endTileX) {
                 for (ty in startTileY..endTileY) {
                     val bmp: Bitmap? = tileLoader.getTileOrRequest(intZoom, tx, ty, darkMode)
@@ -158,7 +176,8 @@ fun LiveDarkMapCanvas(
                         drawImage(
                             image = bmp.asImageBitmap(),
                             dstOffset = IntOffset(drawLeft, drawTop),
-                            dstSize = IntSize(tilePx, tilePx)
+                            dstSize = IntSize(tilePx, tilePx),
+                            colorFilter = activeTileFilter
                         )
                     }
                 }

@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -61,6 +62,7 @@ import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.GitHubReleaseInfo
 import com.example.util.UpdateCheckResult
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -261,9 +263,14 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("save_github_repo_button"),
-                                shape = RoundedCornerShape(50)
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Text("Lưu & Kiểm tra")
+                                Text(
+                                    text = "Lưu & Quét",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Button(
                                 onClick = { onCheckUpdatesNow(repoDraft.ifBlank { null }) },
@@ -272,7 +279,8 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("check_updates_now_button"),
-                                shape = RoundedCornerShape(50)
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 if (uiState.updateCheckResult is UpdateCheckResult.Checking) {
                                     CircularProgressIndicator(
@@ -281,7 +289,11 @@ fun SettingsScreen(
                                         color = Color.White
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Đang kiểm tra…")
+                                    Text(
+                                        text = "Đang quét…",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
@@ -289,13 +301,22 @@ fun SettingsScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Kiểm tra ngay")
+                                    Text(
+                                        text = "Kiểm tra",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
 
                         when (val check = uiState.updateCheckResult) {
                             is UpdateCheckResult.UpdateAvailable -> {
+                                val sizeMb = if (check.release.apkSizeBytes > 0L) {
+                                    String.format(Locale.US, "%.1f MB", check.release.apkSizeBytes / (1024.0 * 1024.0))
+                                } else {
+                                    null
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
@@ -312,9 +333,21 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
+                                        if (!check.release.apkFileName.isNullOrBlank()) {
+                                            Text(
+                                                text = buildString {
+                                                    append(check.release.apkFileName)
+                                                    if (sizeMb != null) append(" • $sizeMb")
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMonoFamily
+                                                ),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                         if (check.release.releaseNotes.isNotBlank()) {
                                             Text(
-                                                text = check.release.releaseNotes.take(180),
+                                                text = check.release.releaseNotes.take(160),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                             )
@@ -333,8 +366,21 @@ fun SettingsScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Mở trình duyệt tải APK mới")
+                                            Text(
+                                                text = if (check.release.apkDownloadUrl != null) {
+                                                    "Tải trực tiếp APK mới"
+                                                } else {
+                                                    "Mở trang phát hành GitHub"
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
+                                        Text(
+                                            text = "Nhấn để trình duyệt tải thẳng tệp APK mới, sau đó chạm vào thông báo tải xong để cập nhật đè mà không mất cài đặt.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        )
                                     }
                                 }
                             }

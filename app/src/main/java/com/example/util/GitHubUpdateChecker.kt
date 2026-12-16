@@ -15,6 +15,8 @@ data class GitHubReleaseInfo(
     val releaseTitle: String,
     val releaseNotes: String,
     val apkDownloadUrl: String?,
+    val apkFileName: String? = null,
+    val apkSizeBytes: Long = 0L,
     val releasePageUrl: String
 )
 
@@ -79,10 +81,17 @@ object GitHubUpdateChecker {
             val tagName = json.optString("tag_name", "").trim()
             val cleanRemoteVersion = tagName.removePrefix("v").removePrefix("V")
             val releaseTitle = json.optString("name", tagName).ifBlank { tagName }
-            val releaseNotes = json.optString("body", "").trim()
+            val rawNotes = json.optString("body", "").trim()
+            val releaseNotes = rawNotes
+                .replace("**", "")
+                .replace("## ", "")
+                .replace("# ", "")
+                .trim()
             val htmlUrl = json.optString("html_url", "https://github.com/$slug/releases/latest")
 
             var apkUrl: String? = null
+            var apkFileName: String? = null
+            var apkSizeBytes = 0L
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -90,6 +99,8 @@ object GitHubUpdateChecker {
                     val name = asset.optString("name", "")
                     if (name.endsWith(".apk", ignoreCase = true)) {
                         apkUrl = asset.optString("browser_download_url").takeIf { it.isNotBlank() }
+                        apkFileName = name
+                        apkSizeBytes = asset.optLong("size", 0L)
                         break
                     }
                 }
@@ -107,6 +118,8 @@ object GitHubUpdateChecker {
                         releaseTitle = releaseTitle,
                         releaseNotes = releaseNotes,
                         apkDownloadUrl = apkUrl,
+                        apkFileName = apkFileName,
+                        apkSizeBytes = apkSizeBytes,
                         releasePageUrl = htmlUrl
                     )
                 )

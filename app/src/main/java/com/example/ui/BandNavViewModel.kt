@@ -47,8 +47,10 @@ import com.example.map.InAppNavigationState
 import com.example.map.MapLayerStyle
 import com.example.map.NavTargetOutput
 import com.example.map.PlaceSearchResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 data class SystemReadiness(
     val bluetoothAvailable: Boolean = true,
@@ -88,12 +90,13 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     private val repo = (application as BandNavApplication).repository
     private val appContext = application.applicationContext
 
-    private val _readiness = MutableStateFlow(computeReadiness())
+    private val _readiness = MutableStateFlow(SystemReadiness())
     private val _destinationInput = MutableStateFlow("")
     private val _travelMode = MutableStateFlow(TravelMode.MOTORCYCLE)
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     private val _miFitnessLogResult = MutableStateFlow<MiFitnessLogParseResult>(MiFitnessLogParseResult.Idle)
     private var searchPlacesJob: Job? = null
+    private var refreshStatusJob: Job? = null
 
     private val coreFlow = combine(
         repo.connectionState,
@@ -117,7 +120,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.rpkInstallState,
         repo.lastBleError,
         _miFitnessLogResult,
-        repo.inAppNavigation
+        repo.inAppNavigation,
+        repo.bundledRpkInfo
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -131,7 +135,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             rpkInstallState = values[8] as RpkInstallState,
             lastBleError = values[9] as String?,
             miFitnessLogResult = values[10] as MiFitnessLogParseResult,
-            inAppNavigation = values[11] as InAppNavigationState
+            inAppNavigation = values[11] as InAppNavigationState,
+            bundledRpkInfo = values[12] as BundledRpkInfo
         )
     }
 
@@ -153,7 +158,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             updateCheckResult = sec.updateCheckResult,
             latestRenderedFrame = sec.latestRenderedFrame,
             rpkInstallState = sec.rpkInstallState,
-            bundledRpkInfo = repo.bundledRpkInfo,
+            bundledRpkInfo = sec.bundledRpkInfo,
             lastBleError = sec.lastBleError,
             miFitnessLogResult = sec.miFitnessLogResult
         )
@@ -162,7 +167,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = BandNavUiState(
             readiness = _readiness.value,
-            bundledRpkInfo = repo.bundledRpkInfo
+            bundledRpkInfo = repo.bundledRpkInfo.value
         )
     )
 
@@ -186,11 +191,11 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val rpkInstallState: RpkInstallState,
         val lastBleError: String?,
         val miFitnessLogResult: MiFitnessLogParseResult,
-        val inAppNavigation: InAppNavigationState
+        val inAppNavigation: InAppNavigationState,
+        val bundledRpkInfo: BundledRpkInfo
     )
 
     init {
-        refreshSystemStatus()
         viewModelScope.launch {
             val prefs = repo.preferencesRepository.preferencesFlow.first()
             if (prefs.autoCheckUpdates && GitHubUpdateChecker.isValidRepoSlug(prefs.githubRepoSlug)) {
@@ -200,9 +205,17 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshSystemStatus() {
-        _readiness.value = computeReadiness()
-        repo.bleManager.refreshBondedDevices()
-        repo.startLocationTrackingIfPermitted()
+        refreshStatusJob?.cancel()
+        refreshStatusJob = viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = computeReadiness()
+            _readiness.value = snapshot
+            repo.bleManager.refreshBondedDevices()
+            if (snapshot.locationPermissionGranted) {
+                withContext(Dispatchers.Main.immediate) {
+                    repo.startLocationTrackingIfPermitted()
+                }
+            }
+        }
     }
 
     private fun computeReadiness(): SystemReadiness {
@@ -447,6 +460,13 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.preferencesRepository.setXiaomiAuthKey(authKeyDraft)
             repo.installBundledRpk(authKeyDraft)
+        }
+    }
+
+    fun installCustomRpkToBand(uri: Uri) {
+        val currentKey = uiState.value.preferences.xiaomiAuthKey
+        viewModelScope.launch {
+            repo.installCustomRpk(uri, currentKey)
         }
     }
 

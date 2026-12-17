@@ -39,15 +39,22 @@ object XiaomiVelaProto {
     // WearPacket types & IDs
     const val PACKET_TYPE_ACCOUNT = 1
     const val PACKET_TYPE_SYSTEM = 2
+    const val PACKET_TYPE_NOTIFICATION = 7 // MiWear / Vela-v5 direct notification alert (container field 9)
     const val PACKET_TYPE_MASS = 17
     const val PACKET_TYPE_THIRDPARTY_APP = 20
     const val PACKET_TYPE_MASS_V2 = 22 // Vela-v5 / Band 9+ Mass Data Upload (container field 24)
 
+    const val NOTIFY_ID_ADD = 0     // WearPacket { type=7, id=0, notification(9) { notifyData(1) } }
     const val AUTH_ID_VERIFY = 26   // Step 1/2: PhoneNonce -> WatchNonce
     const val AUTH_ID_CONFIRM = 27  // Step 3/4: AuthStep3 -> AuthConfirm
 
-    const val MASS_ID_PREPARE = 1
-    const val MASS_DATA_TYPE_RPK = 16 // 0x10: QuickApp / .rpk bundle
+    const val MASS_ID_UPLOAD = 0      // Command { type=22, subtype=0, dataUpload { dataUploadRequest } }
+    const val RPK_SUBTYPE_LIST = 0    // Command { type=20, subtype=0 }
+    const val RPK_SUBTYPE_INSTALL = 1 // Command { type=20, subtype=1, rpkMessage { rpkInfo } }
+
+    const val MASS_DATA_TYPE_QUICK_APP = 64  // 0x40 (64 decimal): Verified Vela-v5 QuickApp (.rpk)
+    const val MASS_DATA_TYPE_RPK_ALT = 0x64  // 0x64 (100 decimal): Alternate Vela-v5 dataUpload type
+    const val MASS_DATA_TYPE_WATCHFACE = 16  // 0x10 (16 decimal): Watchface / legacy resource type
 
     /**
      * Supported Xiaomi Vela-v5 / MiWear V2 & V1 `opcode = 2` data-plane cipher modes.
@@ -100,11 +107,21 @@ object XiaomiVelaProto {
         val sendTimeoutMs: Int = 6000
     )
 
+    data class RpkInstallStartInfo(
+        val cmd: Int?,
+        val fieldsSummary: String,
+        val rawHex: String
+    ) {
+        val isApproved: Boolean get() = cmd == 0
+    }
+
     data class PrepareResponseInfo(
         val packetType: Int,
         val prepareStatus: Int,
+        val resumePosition: Int?,
         val expectedSliceLength: Int?,
         val selectCompressMode: Int?,
+        val fieldsSummary: String,
         val rawHex: String
     ) {
         val isApproved: Boolean get() = prepareStatus == 0
@@ -929,17 +946,204 @@ object XiaomiVelaProto {
     }
 
     /**
-     * MASS PrepareRequest supporting both Vela-v5 (`packetType = 22`, container field `24`)
-     * and legacy MiWear (`packetType = 17`, container field `19`):
+     * Extracts the QuickApp package ID (`"package": "..."`) from `manifest.json` inside an `.rpk` zip archive.
+     */
+    fun extractRpkPackageId(rpkBytes: ByteArray, fallback: String = "com.aistudio.bandnav.vela"): String {
+        return try {
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(rpkBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name.equals("manifest.json", ignoreCase = true)) {
+                        val jsonText = zis.readBytes().toString(Charsets.UTF_8)
+                        val match = Regex("\"package\"\\s*:\\s*\"([^\"]+)\"").find(jsonText)
+                        val pkg = match?.groupValues?.getOrNull(1)?.trim()
+                        if (!pkg.isNullOrEmpty()) return pkg
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    /**
+     * Verified Vela-v5 RPK install authorization request (`Command { type=20, subtype=1 }`):
      * WearPacket {
-     *   type = packetType,
-     *   id = 1 (PREPARE),
-     *   mass(packetType + 2) {
-     *     prepareRequest(1) {
-     *       dataType(1) = 16 (RPK),
-     *       dataId(2) = md5Bytes,
-     *       dataLength(3) = rpkSizeBytes,
-     *       supportCompressMode(4) = 0 (uncompressed raw .rpk)
+     *   type(1) = 20 (THIRDPARTY_APP / RpkMessage),
+     *   subtype(2) = 1 (Install),
+     *   rpkMessage(22) {
+     *     rpkInfo(2) {
+     *       id(1) = packageId,
+     *       unknown2(2) = 3 (fixed),
+     *       size(3) = rpkSizeBytes
+     *     }
+     *   }
+     * }
+     */
+    fun buildRpkInstallRequestPacket(
+        packageId: String,
+        rpkSizeBytes: Int
+    ): ByteArray {
+        val rpkInfo = encodeStringField(1, packageId) +
+            encodeVarintField(2, 3L) +
+            encodeVarintField(3, rpkSizeBytes.toLong())
+        val rpkMessage = encodeBytesField(2, rpkInfo)
+        val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+            encodeVarintField(2, RPK_SUBTYPE_INSTALL.toLong()) +
+            encodeBytesField(containerFieldNum, rpkMessage)
+    }
+
+    /**
+     * Parses Band's `type = 20` (`RpkMessage`) response containing `rpkInstallStart(3) { cmd(1) }`.
+     * `cmd == 0` indicates the band approved the `.rpk` installation and is ready for `DataUpload` (type=22).
+     */
+    fun parseRpkInstallStartResponse(decodedProto: ByteArray): RpkInstallStartInfo? {
+        val top = decodeProtoFieldsStrict(decodedProto) ?: return null
+        val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        if (pktType != PACKET_TYPE_THIRDPARTY_APP) return null
+
+        val containerTag = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        val msgBytes = top.firstOrNull { it.fieldNumber == containerTag && it.wireType == 2 }?.bytesValue
+            ?: top.firstOrNull { it.wireType == 2 }?.bytesValue
+        if (msgBytes == null) {
+            return RpkInstallStartInfo(
+                cmd = null,
+                fieldsSummary = summarizeProtoFields(top),
+                rawHex = bytesToHexPreview(decodedProto, 80)
+            )
+        }
+        val rpkFields = decodeProtoFields(msgBytes)
+        val startBytes = rpkFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }?.bytesValue
+        val innerFields = if (startBytes != null) decodeProtoFields(startBytes) else rpkFields
+        val cmdVal = if (startBytes != null) {
+            // In proto3, cmd=0 may be encoded explicitly (08 00) or omitted (empty submessage)
+            innerFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
+        } else {
+            innerFields.firstOrNull { it.wireType == 0 }?.varintValue?.toInt()
+        }
+        return RpkInstallStartInfo(
+            cmd = cmdVal,
+            fieldsSummary = summarizeProtoFields(innerFields),
+            rawHex = bytesToHexPreview(decodedProto, 80)
+        )
+    }
+
+    data class RpkInstalledApp(
+        val packageId: String,
+        val shaHex: String,
+        val name: String
+    )
+
+    /**
+     * Verified Vela-v5 RPK app list query (`Command { type=20, subtype=0 }`).
+     */
+    fun buildRpkListRequestPacket(): ByteArray {
+        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+            encodeVarintField(2, RPK_SUBTYPE_LIST.toLong())
+    }
+
+    /**
+     * Verified Xiaomi MiWear / Vela-v5 direct notification push (`WearPacket { type=7, id=0 }`):
+     * WearPacket {
+     *   type(1) = 7 (NOTIFICATION),
+     *   id(2) = 0 (ADD_NOTIFY),
+     *   notification(9) {
+     *     notifyData(1) {
+     *       app_id(1) = packageName,
+     *       app_name(2) = appName,
+     *       title(3) = title,
+     *       sub_title(4) = subTitle (optional),
+     *       text(5) = body,
+     *       date(6) = yyyyMMdd'T'HHmmss,
+     *       uid(7) = uid
+     *     }
+     *   }
+     * }
+     */
+    fun buildDirectNotificationPacket(
+        title: String,
+        body: String,
+        subTitle: String = "",
+        appId: String = "com.aistudio.bandnav.mxbvkp",
+        appName: String = "BandNav 11",
+        uid: Int = 1001,
+        dateText: String = java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss", java.util.Locale.US)
+            .format(java.util.Date())
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(encodeStringField(1, appId.ifBlank { "com.aistudio.bandnav.mxbvkp" }))
+        out.write(encodeStringField(2, appName.ifBlank { "BandNav 11" }))
+        out.write(encodeStringField(3, title.take(64)))
+        if (subTitle.isNotBlank()) {
+            out.write(encodeStringField(4, subTitle.take(48)))
+        }
+        out.write(encodeStringField(5, body.take(180)))
+        out.write(encodeStringField(6, dateText))
+        out.write(encodeVarintField(7, (uid and 0x7FFFFFFF).toLong()))
+
+        val notifyData = out.toByteArray()
+        val notificationContainer = encodeBytesField(1, notifyData)
+        val containerFieldNum = PACKET_TYPE_NOTIFICATION + 2 // 9
+        return encodeVarintField(1, PACKET_TYPE_NOTIFICATION.toLong()) +
+            encodeVarintField(2, NOTIFY_ID_ADD.toLong()) +
+            encodeBytesField(containerFieldNum, notificationContainer)
+    }
+
+    /**
+     * Parses Band's `type = 20` (`RpkMessage { rpkList(1) { rpkInfoList(1)[] { id(1), sha(2), name(5) } } }`) response.
+     * Returns `null` if packet is not a `type=20` RpkList response, or the parsed list (possibly empty) if it is.
+     */
+    fun parseRpkListResponse(decodedProto: ByteArray): List<RpkInstalledApp>? {
+        val top = decodeProtoFieldsStrict(decodedProto) ?: return null
+        val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        val pktSub = top.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
+        if (pktType != PACKET_TYPE_THIRDPARTY_APP) return null
+
+        val containerTag = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        val msgBytes = top.firstOrNull { it.fieldNumber == containerTag && it.wireType == 2 }?.bytesValue
+        if (msgBytes == null) {
+            return if (pktSub == RPK_SUBTYPE_LIST) emptyList() else null
+        }
+        val rpkFields = decodeProtoFields(msgBytes)
+        val rpkListBytes = rpkFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue
+        if (rpkListBytes == null) {
+            return if (pktSub == RPK_SUBTYPE_LIST && rpkFields.isEmpty()) emptyList() else null
+        }
+
+        val listFields = decodeProtoFields(rpkListBytes)
+        val apps = mutableListOf<RpkInstalledApp>()
+        for (entry in listFields) {
+            if (entry.wireType != 2 || entry.bytesValue.isEmpty()) continue
+            val itemFields = decodeProtoFields(entry.bytesValue)
+            val id = itemFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }
+                ?.bytesValue?.toString(Charsets.UTF_8)?.trim().orEmpty()
+            val shaBytes = itemFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 2 }?.bytesValue ?: ByteArray(0)
+            val shaHex = shaBytes.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+            val name = itemFields.firstOrNull { it.fieldNumber == 5 && it.wireType == 2 }
+                ?.bytesValue?.toString(Charsets.UTF_8)?.trim()
+                ?: itemFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }
+                    ?.bytesValue?.toString(Charsets.UTF_8)?.trim()
+                ?: id
+            if (id.isNotEmpty()) {
+                apps += RpkInstalledApp(packageId = id, shaHex = shaHex, name = name)
+            }
+        }
+        return apps
+    }
+
+    /**
+     * Verified Vela-v5 `DataUploadRequest` (`Command { type=22, subtype=0 }`):
+     * WearPacket {
+     *   type(1) = packetType (22 = MASS_V2),
+     *   subtype(2) = 0,
+     *   dataUpload(packetType + 2 = 24) {
+     *     dataUploadRequest(1) {
+     *       type(1) = dataType (64 = 0x40 QuickApp; fallback 0x64),
+     *       md5sum(2) = md5Bytes (16B),
+     *       size(3) = rpkSizeBytes
      *     }
      *   }
      * }
@@ -947,22 +1151,28 @@ object XiaomiVelaProto {
     fun buildMassPrepareRequestPacket(
         md5Bytes: ByteArray,
         rpkSizeBytes: Int,
-        packetType: Int = PACKET_TYPE_MASS_V2
+        packetType: Int = PACKET_TYPE_MASS_V2,
+        dataType: Int = MASS_DATA_TYPE_QUICK_APP,
+        subtype: Int = MASS_ID_UPLOAD
     ): ByteArray {
-        val prepareReq = encodeVarintField(1, MASS_DATA_TYPE_RPK.toLong()) +
+        val uploadReq = encodeVarintField(1, dataType.toLong()) +
             encodeBytesField(2, md5Bytes) +
-            encodeVarintField(3, rpkSizeBytes.toLong()) +
-            encodeVarintField(4, 0L)
-        val massContainer = encodeBytesField(1, prepareReq)
+            encodeVarintField(3, rpkSizeBytes.toLong())
+        val dataUploadContainer = encodeBytesField(1, uploadReq)
         val containerFieldNum = packetType + 2
         return encodeVarintField(1, packetType.toLong()) +
-            encodeVarintField(2, MASS_ID_PREPARE.toLong()) +
-            encodeBytesField(containerFieldNum, massContainer)
+            encodeVarintField(2, subtype.toLong()) +
+            encodeBytesField(containerFieldNum, dataUploadContainer)
     }
 
     /**
-     * Strictly parses `PrepareResponse` ONLY when `WearPacket.type` is `MASS` (17) or `MASS_V2` (22).
-     * Never misinterprets background `Account`/`System`/`Clock` packets as a PrepareResponse!
+     * Strictly parses `DataUploadAck` / `PrepareResponse` ONLY when `WearPacket.type` is `MASS` (17) or `MASS_V2` (22).
+     * Verified Vela-v5 `DataUploadAck` layout inside `field (type+2) -> field 2`:
+     * - field 1 (bytes, 16B): md5sum (echoed by band)
+     * - field 2 (varint): status / unknown2 (0 = OK)
+     * - field 3 (varint): selectCompressMode (optional)
+     * - field 4 (varint): resumePosition (or expectedSliceLength on legacy firmware)
+     * - field 5 (varint): chunkSize (e.g. 12288 / 880)
      */
     fun parseMassPrepareResponse(decodedProto: ByteArray): PrepareResponseInfo? {
         val top = decodeProtoFieldsStrict(decodedProto) ?: return null
@@ -979,40 +1189,68 @@ object XiaomiVelaProto {
         val respBytes = massFields.firstOrNull { (it.fieldNumber == 2 || it.fieldNumber == 1) && it.wireType == 2 }?.bytesValue
         val innerFields = if (respBytes != null) decodeProtoFields(respBytes) else massFields
 
-        val status = innerFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
-        val compressMode = innerFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
-        val sliceLen = innerFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 0 }?.varintValue?.toInt()
-            ?: innerFields.firstOrNull { it.wireType == 0 && it.varintValue in 256L..16384L }?.varintValue?.toInt()
+        val hasBytesDataId = innerFields.any { it.fieldNumber == 1 && it.wireType == 2 }
+        val status = if (hasBytesDataId) {
+            innerFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
+        } else {
+            innerFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
+        }
+        val compressMode = if (hasBytesDataId) {
+            innerFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 0 }?.varintValue?.toInt()
+        } else {
+            innerFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
+        }
+        val field4 = innerFields.firstOrNull { it.fieldNumber == 4 && it.wireType == 0 }?.varintValue?.toInt()
+        val field5 = innerFields.firstOrNull { it.fieldNumber == 5 && it.wireType == 0 }?.varintValue?.toInt()
+        val chunkSize = field5
+            ?: field4?.takeIf { it in 256..32768 }
+            ?: innerFields.firstOrNull { it.wireType == 0 && it.varintValue in 256L..32768L }?.varintValue?.toInt()
+        val resumePos = if (field5 != null) field4 else null
 
         return PrepareResponseInfo(
             packetType = pktType,
             prepareStatus = status,
-            expectedSliceLength = sliceLen,
+            resumePosition = resumePos,
+            expectedSliceLength = chunkSize,
             selectCompressMode = compressMode,
-            rawHex = bytesToHexPreview(decodedProto)
+            fieldsSummary = summarizeProtoFields(innerFields),
+            rawHex = bytesToHexPreview(decodedProto, 80)
         )
+    }
+
+    fun summarizeProtoFields(fields: List<ProtoField>): String {
+        if (fields.isEmpty()) return "(empty)"
+        return fields.joinToString(",") { f ->
+            when (f.wireType) {
+                0 -> "f${f.fieldNumber}=${f.varintValue}"
+                2 -> "f${f.fieldNumber}=bytes(${f.bytesValue.size})"
+                else -> "f${f.fieldNumber}=w${f.wireType}"
+            }
+        }
     }
 
     /**
      * Builds the verified Xiaomi Vela-v5 Channel 2 (`Mass`) binary slices:
-     * 1. Stream envelope:
-     *    `[dataType: u16 BE] [md5: 16B] [fileLen: u32 LE] [fileBytes...] [crc32: u32 LE]`
-     *    where `crc32` is standard IEEE CRC-32 over `[dataType..fileBytes]`.
+     * 1. Stream envelope (per verified `xiaomi-band9-mcp` PROTOCOL.md):
+     *    `[0x00] [0x64] [md5: 16B] [fileLen: u32 LE] [fileBytes...] [crc32: u32 LE]`
+     *    where `[0x00, 0x64]` is the fixed 2-byte Vela-v5 Mass block prefix (even when `DataUploadRequest.type = 64 / 0x40`),
+     *    and `crc32` is standard IEEE CRC-32 over `[0x00..fileBytes]`.
      * 2. Per-slice body (each slice fits within [sliceSize] bytes including the 4-byte header):
      *    `[totalSlices: u16 LE] [sliceIndex1Based: u16 LE (1..totalSlices)] [sliceData...]`
      */
     fun buildVelaMassSlices(
-        dataType: Int,
         md5Bytes: ByteArray,
         fileBytes: ByteArray,
-        sliceSize: Int
+        sliceSize: Int,
+        blockMarkerHi: Byte = 0x00,
+        blockMarkerLo: Byte = 0x64
     ): List<ByteArray> {
         require(md5Bytes.size == 16) { "MD5 phải đủ 16 byte" }
         val payloadLen = 2 + 16 + 4 + fileBytes.size
         val payload = ByteArray(payloadLen)
-        // dataType: u16 BIG-ENDIAN (>H)
-        payload[0] = ((dataType ushr 8) and 0xFF).toByte()
-        payload[1] = (dataType and 0xFF).toByte()
+        // Fixed Vela-v5 Mass data block prefix: 00 | 64
+        payload[0] = blockMarkerHi
+        payload[1] = blockMarkerLo
         // md5: 16 bytes
         System.arraycopy(md5Bytes, 0, payload, 2, 16)
         // file length: u32 LITTLE-ENDIAN (<I)
@@ -1024,7 +1262,7 @@ object XiaomiVelaProto {
         // raw file bytes
         System.arraycopy(fileBytes, 0, payload, 22, fileBytes.size)
 
-        // Standard IEEE CRC-32 appended as u32 LITTLE-ENDIAN (<I)
+        // Standard IEEE CRC-32 over [00, 64, md5, len, fileBytes] appended as u32 LITTLE-ENDIAN (<I)
         val crc32 = java.util.zip.CRC32().apply { update(payload) }.value
         val stream = ByteArray(payloadLen + 4)
         System.arraycopy(payload, 0, stream, 0, payloadLen)

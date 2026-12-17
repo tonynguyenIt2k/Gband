@@ -24,11 +24,11 @@ class BandMirrorNotifier(private val context: Context) {
         const val MIRROR_ALERT_NOTIFICATION_ID = 1102
     }
 
-    init {
-        ensureChannelsCreated()
-    }
+    @Volatile
+    private var channelsCreated = false
 
     fun ensureChannelsCreated() {
+        if (channelsCreated) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -54,6 +54,7 @@ class BandMirrorNotifier(private val context: Context) {
             manager.createNotificationChannel(serviceChannel)
             manager.createNotificationChannel(mirrorChannel)
         }
+        channelsCreated = true
     }
 
     fun hasPostNotificationPermission(): Boolean {
@@ -68,6 +69,7 @@ class BandMirrorNotifier(private val context: Context) {
     }
 
     fun buildBridgeServiceNotification(statusLine: String): Notification {
+        ensureChannelsCreated()
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -90,6 +92,7 @@ class BandMirrorNotifier(private val context: Context) {
 
     fun postMirrorNavigationNotification(title: String, body: String): Boolean {
         if (!hasPostNotificationPermission()) return false
+        ensureChannelsCreated()
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP

@@ -30,7 +30,9 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 import com.example.map.GeoPoint
 import com.example.map.InAppNavigationState
@@ -55,7 +57,7 @@ class BandNavRepository(private val appContext: Context) {
     val preferencesRepository = PreferencesRepository(appContext)
     val mirrorNotifier = BandMirrorNotifier(appContext)
     val locationTracker = LiveLocationTracker(appContext)
-    private val voiceGuide = VietnameseVoiceGuide(appContext)
+    private val voiceGuide by lazy { VietnameseVoiceGuide(appContext) }
 
     val preferences: StateFlow<BandNavPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -79,7 +81,10 @@ class BandNavRepository(private val appContext: Context) {
     )
 
     val rpkInstallState: StateFlow<RpkInstallState> = velaInstaller.installState
-    val bundledRpkInfo: BundledRpkInfo = velaInstaller.inspectBundledRpk()
+    private val _bundledRpkInfo = MutableStateFlow(
+        BundledRpkInfo(VelaQuickAppInstaller.BUNDLED_RPK_ASSET, 0, true)
+    )
+    val bundledRpkInfo: StateFlow<BundledRpkInfo> = _bundledRpkInfo.asStateFlow()
 
     val connectionState: StateFlow<BleConnectionState> = bleManager.connectionState
     val lastBleError: StateFlow<String?> = bleManager.lastConnectionError
@@ -99,11 +104,25 @@ class BandNavRepository(private val appContext: Context) {
     private val _latestRenderedFrame = MutableStateFlow<RenderedBandFrame?>(null)
     val latestRenderedFrame: StateFlow<RenderedBandFrame?> = _latestRenderedFrame.asStateFlow()
 
+    private data class PendingSppNav(
+        val title: String,
+        val body: String,
+        val subTitle: String,
+        val authKey: String,
+        val targetMac: String
+    )
+
     private var lastForwardedKey: String = ""
     private var lastForwardedTimeMs: Long = 0L
     private var lastReverseGeocodedPoint: GeoPoint? = null
+    private val pendingSppNav = AtomicReference<PendingSppNav?>(null)
+    private val sppNavWorkerRunning = AtomicBoolean(false)
 
     init {
+        scope.launch(Dispatchers.IO) {
+            mirrorNotifier.ensureChannelsCreated()
+            _bundledRpkInfo.value = velaInstaller.inspectBundledRpk()
+        }
         scope.launch {
             locationTracker.location.collect { tracked ->
                 if (tracked != null) {
@@ -363,6 +382,8 @@ class BandNavRepository(private val appContext: Context) {
         )
         _currentNavigation.value = NavigationStep(isActive = false)
         mirrorNotifier.clearMirrorNotification()
+        pendingSppNav.set(null)
+        velaInstaller.closeNavigationSession()
         lastForwardedKey = ""
         appendLog("BandNav Map", "Đã dừng chỉ dẫn trực tiếp", true)
     }
@@ -480,6 +501,8 @@ class BandNavRepository(private val appContext: Context) {
         if (current.isActive && !current.isTestPayload && !_inAppNavigation.value.isNavigating) {
             _currentNavigation.value = NavigationStep(isActive = false)
             mirrorNotifier.clearMirrorNotification()
+            pendingSppNav.set(null)
+            velaInstaller.closeNavigationSession()
             lastForwardedKey = ""
             appendLog("Google Maps", "Đã kết thúc phiên dẫn đường", true)
         }
@@ -578,30 +601,65 @@ class BandNavRepository(private val appContext: Context) {
             vibThreshold > 0 &&
             (step.distanceMeters == null || step.distanceMeters <= vibThreshold)
 
+        val targetMac = when (val c = connectionState.value) {
+            is BleConnectionState.Connected -> c.address
+            is BleConnectionState.CompanionBridge -> c.address
+            else -> prefs.lastDeviceAddress
+        }.orEmpty()
+        val canPushVelaSpp = prefs.deliveryMode != DeliveryMode.MI_FITNESS_MIRROR &&
+            velaInstaller.isValidAuthKey(prefs.xiaomiAuthKey) &&
+            targetMac.isNotBlank()
+
+        val navSubTitle = listOf(step.etaText, step.remainingDistance)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
         var bleSent = false
         var mirrorSent = false
 
         when (prefs.deliveryMode) {
             DeliveryMode.AUTO_HYBRID -> {
+                if (canPushVelaSpp) {
+                    enqueueDirectSppNavPush(
+                        PendingSppNav(
+                            title = title,
+                            body = body,
+                            subTitle = navSubTitle,
+                            authKey = prefs.xiaomiAuthKey,
+                            targetMac = targetMac
+                        )
+                    )
+                }
                 if (connectionState.value is BleConnectionState.Connected) {
                     bleSent = bleManager.sendDirectNavigationAlert(title, body, shouldVibrateStrong)
                 }
                 mirrorSent = mirrorNotifier.postMirrorNavigationNotification(title, body)
                 if (mirrorSent) {
                     appendLog("Mi Fitness Bridge", "Đã phát: $title — $body", true)
-                } else if (!bleSent) {
-                    appendLog("Cầu nối", "Cần bật quyền thông báo hoặc kết nối BLE để truyền chỉ dẫn", false)
+                } else if (!bleSent && !canPushVelaSpp) {
+                    appendLog("Cầu nối", "Cần bật quyền thông báo hoặc nạp AuthKey Mi Fitness để truyền chỉ dẫn", false)
                 }
             }
 
             DeliveryMode.BLE_DIRECT_ONLY -> {
+                if (canPushVelaSpp) {
+                    enqueueDirectSppNavPush(
+                        PendingSppNav(
+                            title = title,
+                            body = body,
+                            subTitle = navSubTitle,
+                            authKey = prefs.xiaomiAuthKey,
+                            targetMac = targetMac
+                        )
+                    )
+                }
                 if (connectionState.value is BleConnectionState.Connected) {
                     bleSent = bleManager.sendDirectNavigationAlert(title, body, shouldVibrateStrong)
-                    if (!bleSent) {
-                        appendLog("BLE GATT", "Vòng tay không mở đặc tính ANS 0x2A46 — hãy thử chế độ Tự động", false)
+                    if (!bleSent && !canPushVelaSpp) {
+                        appendLog("BLE GATT", "Vòng tay không mở đặc tính ANS 0x2A46 — hãy nạp AuthKey Mi Fitness hoặc dùng chế độ Tự động", false)
                     }
-                } else {
-                    appendLog("BLE GATT", "Chưa kết nối Mi Band 11 qua BLE", false)
+                } else if (!canPushVelaSpp) {
+                    appendLog("BLE GATT", "Chưa kết nối Mi Band 11 qua BLE/SPP", false)
                 }
             }
 
@@ -617,6 +675,30 @@ class BandNavRepository(private val appContext: Context) {
 
         if (prefs.foregroundBridgeEnabled) {
             NavigationBridgeService.updateIfRunning(appContext, "$title • $body")
+        }
+    }
+
+    private fun enqueueDirectSppNavPush(item: PendingSppNav) {
+        pendingSppNav.set(item)
+        if (!sppNavWorkerRunning.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                while (true) {
+                    val next = pendingSppNav.getAndSet(null) ?: break
+                    velaInstaller.sendDirectNavigationOverSpp(
+                        title = next.title,
+                        body = next.body,
+                        subTitle = next.subTitle,
+                        authKeyHex = next.authKey,
+                        targetMacAddress = next.targetMac
+                    )
+                }
+            } finally {
+                sppNavWorkerRunning.set(false)
+                if (pendingSppNav.get() != null) {
+                    pendingSppNav.getAndSet(null)?.let { enqueueDirectSppNavPush(it) }
+                }
+            }
         }
     }
 
@@ -652,6 +734,8 @@ class BandNavRepository(private val appContext: Context) {
     }
 
     fun disconnectDevice() {
+        pendingSppNav.set(null)
+        velaInstaller.closeNavigationSession()
         bleManager.disconnect()
         NavigationBridgeService.stop(appContext)
     }
@@ -669,6 +753,14 @@ class BandNavRepository(private val appContext: Context) {
 
     suspend fun installBundledRpk(authKeyHex: String) {
         velaInstaller.installBundledRpkOverBle(
+            authKeyHex = authKeyHex,
+            targetMacAddress = preferences.value.lastDeviceAddress
+        )
+    }
+
+    suspend fun installCustomRpk(uri: Uri, authKeyHex: String) {
+        velaInstaller.installCustomRpkUri(
+            sourceUri = uri,
             authKeyHex = authKeyHex,
             targetMacAddress = preferences.value.lastDeviceAddress
         )

@@ -9,15 +9,23 @@ import java.util.Locale
  */
 class VietnameseVoiceGuide(context: Context) {
 
+    private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     @Volatile
+    private var initializing = false
+    @Volatile
     private var ready = false
+    @Volatile
+    private var pendingSentence: String? = null
     private var lastSpokenText = ""
     private var lastSpokenAtMs = 0L
 
-    init {
+    private fun ensureInitialized() {
+        if (ready || initializing) return
+        initializing = true
         try {
-            tts = TextToSpeech(context.applicationContext) { status ->
+            tts = TextToSpeech(appContext) { status ->
+                initializing = false
                 if (status == TextToSpeech.SUCCESS) {
                     val viLocale = Locale("vi", "VN")
                     val res = tts?.setLanguage(viLocale)
@@ -26,15 +34,25 @@ class VietnameseVoiceGuide(context: Context) {
                     }
                     tts?.setSpeechRate(1.04f)
                     ready = true
+                    val queued = pendingSentence
+                    pendingSentence = null
+                    if (!queued.isNullOrBlank()) {
+                        try {
+                            tts?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "bandnav_turn")
+                        } catch (_: Exception) {
+                            // Non-fatal
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {
+            initializing = false
             ready = false
         }
     }
 
     fun speakTurn(distanceMeters: Int, instructionVi: String, muted: Boolean) {
-        if (muted || !ready || instructionVi.isBlank()) return
+        if (muted || instructionVi.isBlank()) return
         val distPrefix = when {
             distanceMeters <= 25 -> ""
             distanceMeters < 1000 -> "Còn ${(distanceMeters / 10) * 10} mét, "
@@ -45,6 +63,11 @@ class VietnameseVoiceGuide(context: Context) {
         if (sentence == lastSpokenText && (now - lastSpokenAtMs) < 12_000L) return
         lastSpokenText = sentence
         lastSpokenAtMs = now
+        if (!ready) {
+            pendingSentence = sentence
+            ensureInitialized()
+            return
+        }
         try {
             tts?.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "bandnav_turn")
         } catch (_: Exception) {
@@ -53,6 +76,7 @@ class VietnameseVoiceGuide(context: Context) {
     }
 
     fun stopSpeaking() {
+        pendingSentence = null
         try {
             tts?.stop()
         } catch (_: Exception) {

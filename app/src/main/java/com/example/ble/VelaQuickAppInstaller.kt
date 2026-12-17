@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface RpkInstallState {
     data object Idle : RpkInstallState
@@ -80,6 +81,44 @@ class VelaQuickAppInstaller(
     }
 
     private val sppTransport = MiBandSppTransport(context, onLog)
+    private val navUidGen = AtomicInteger(1001)
+
+    suspend fun sendDirectNavigationOverSpp(
+        title: String,
+        body: String,
+        subTitle: String = "",
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ): Boolean {
+        val currentInstall = _installState.value
+        if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
+            return false // Never interrupt an active RPK upload
+        }
+        val cleanedKey = authKeyHex.trim().replace(" ", "")
+        if (!isValidAuthKey(cleanedKey)) return false
+
+        val conn = bleManager.connectionState.value
+        val resolvedMac = when (conn) {
+            is BleConnectionState.Connected -> conn.address
+            is BleConnectionState.CompanionBridge -> conn.address
+            else -> targetMacAddress?.trim().orEmpty()
+        }
+        if (resolvedMac.isBlank()) return false
+
+        val uid = navUidGen.getAndIncrement() and 0x7FFFFFFF
+        return sppTransport.sendNavigationAlertOverSpp(
+            macAddress = resolvedMac,
+            authKeyHex = cleanedKey,
+            title = title,
+            body = body,
+            subTitle = subTitle,
+            uid = uid
+        )
+    }
+
+    fun closeNavigationSession() {
+        sppTransport.closeLiveNavSession()
+    }
 
     suspend fun installBundledRpkOverBle(
         authKeyHex: String,
@@ -93,14 +132,83 @@ class VelaQuickAppInstaller(
             )
             return@withContext
         }
+        installRpkBytesOverSpp(
+            rpkBytes = rpkBytes,
+            displayName = "BandNav 11",
+            authKeyHex = authKeyHex,
+            targetMacAddress = targetMacAddress
+        )
+    }
 
+    suspend fun installCustomRpkUri(
+        sourceUri: Uri,
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val rpkBytes = try {
+            context.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() }
+        } catch (e: Exception) {
+            _installState.value = RpkInstallState.NeedsCompanionFallback(
+                "Không đọc được tệp .rpk đã chọn: ${e.message ?: "lỗi truy cập tệp"}"
+            )
+            onLog("Vela RPK", "Lỗi đọc tệp .rpk tùy chọn: ${e.message}", false)
+            return@withContext
+        }
+
+        if (rpkBytes == null || rpkBytes.size < 64) {
+            _installState.value = RpkInstallState.NeedsCompanionFallback(
+                "Tệp đã chọn trống hoặc không hợp lệ."
+            )
+            return@withContext
+        }
+        if (rpkBytes[0] != 0x50.toByte() || rpkBytes[1] != 0x4B.toByte()) {
+            _installState.value = RpkInstallState.NeedsCompanionFallback(
+                "Tệp đã chọn không phải định dạng .rpk (ZIP) hợp lệ của Xiaomi Vela."
+            )
+            onLog("Vela RPK", "Tệp tùy chọn không có header ZIP (PK)", false)
+            return@withContext
+        }
+        if (rpkBytes.size > 8 * 1024 * 1024) {
+            _installState.value = RpkInstallState.NeedsCompanionFallback(
+                "Tệp .rpk quá lớn (> 8 MB) cho bộ nhớ đồng hồ."
+            )
+            return@withContext
+        }
+
+        val pkgId = XiaomiVelaProto.extractRpkPackageId(rpkBytes)
+        onLog("Vela RPK", "Đã nạp tệp .rpk tùy chọn ($pkgId, ${rpkBytes.size} bytes)", true)
+        installRpkBytesOverSpp(
+            rpkBytes = rpkBytes,
+            displayName = pkgId,
+            authKeyHex = authKeyHex,
+            targetMacAddress = targetMacAddress
+        )
+    }
+
+    private fun isNonRetryableRejection(diagnostic: String): Boolean {
+        val lower = diagnostic.lowercase()
+        return lower.contains("không cài") ||
+            lower.contains("từ chối") ||
+            lower.contains("authkey") ||
+            lower.contains("hmac") ||
+            lower.contains("mã lỗi cài đặt") ||
+            lower.contains("chưa cấp quyền") ||
+            lower.contains("bluetooth đang tắt")
+    }
+
+    private suspend fun installRpkBytesOverSpp(
+        rpkBytes: ByteArray,
+        displayName: String,
+        authKeyHex: String,
+        targetMacAddress: String?
+    ) {
         val cleanedKey = authKeyHex.trim().replace(" ", "")
         if (!isValidAuthKey(cleanedKey)) {
             _installState.value = RpkInstallState.NeedsCompanionFallback(
                 "Chưa có AuthKey 32 ký tự hex từ nhật ký Mi Fitness. Hãy chọn tệp wearablelog/*.zip trước để tự động điền AuthKey."
             )
             onLog("Vela Auth", "Xiaomi AuthKey không đúng định dạng 32 ký tự hex", false)
-            return@withContext
+            return
         }
 
         val conn = bleManager.connectionState.value
@@ -120,52 +228,68 @@ class VelaQuickAppInstaller(
                 "Chưa có địa chỉ MAC đồng hồ. Hãy nhập nhật ký Mi Fitness (.zip) hoặc chọn Mi Band 11 trong danh sách Đồng hồ ở gần."
             )
             onLog("Vela RPK", "Chưa có MAC/kết nối đồng hồ để truyền .rpk", false)
-            return@withContext
+            return
         }
 
         _installState.value = RpkInstallState.Authenticating(
             stepLabel = "Đang tạm dừng BLE & mở kênh Vela-v5 SPP…",
-            progress = 0.10f
+            progress = 0.08f
         )
-        onLog("Vela Auth", "Chuẩn bị kênh SPP tới $resolvedName ($resolvedMac) — tạm nhường radio BLE", true)
+        onLog("Vela Auth", "Chuẩn bị kênh SPP tới $resolvedName ($resolvedMac) cho $displayName (${rpkBytes.size}B) — tạm nhường radio BLE", true)
 
-        // Prevent BLE GATT (status 19) + RFCOMM/SPP collision on Xiaomi Smart Band 11 radio
+        // Close any active navigation SPP session & yield BLE briefly so Attempt 1 connects cleanly in 1 tap
+        sppTransport.closeLiveNavSession()
         val pausedBle = bleManager.pauseBleForSpp()
-        if (pausedBle) {
-            delay(400L)
-        } else {
-            delay(120L)
-        }
+        delay(if (pausedBle) 850L else 200L)
 
-        val sppResult = try {
-            sppTransport.tryInstallRpkOverSpp(
-                macAddress = resolvedMac,
-                authKeyHex = cleanedKey,
-                rpkBytes = rpkBytes,
-                onStatus = { label, prog ->
-                    _installState.value = RpkInstallState.Authenticating(label, prog)
-                },
-                onProgress = { sent, total ->
-                    _installState.value = RpkInstallState.Transferring(sent, total)
+        var sppResult: MiBandSppTransport.SppUploadResult = MiBandSppTransport.SppUploadResult.Failed("Chưa bắt đầu truyền")
+        try {
+            val maxAttempts = 5
+            for (attempt in 1..maxAttempts) {
+                if (attempt > 1) {
+                    _installState.value = RpkInstallState.Authenticating(
+                        stepLabel = "Đang tự động tiếp tục truyền .rpk (lần $attempt/$maxAttempts)…",
+                        progress = (0.20f + attempt * 0.08f).coerceAtMost(0.50f)
+                    )
+                    onLog("Vela SPP", "Tự động nối lại kênh SPP lần $attempt/$maxAttempts sau 850ms (tiếp từ vị trí đồng hồ đã lưu)…", true)
+                    delay(850L)
                 }
-            )
+
+                sppResult = sppTransport.tryInstallRpkOverSpp(
+                    macAddress = resolvedMac,
+                    authKeyHex = cleanedKey,
+                    rpkBytes = rpkBytes,
+                    onStatus = { label, prog ->
+                        _installState.value = RpkInstallState.Authenticating(label, prog)
+                    },
+                    onProgress = { sent, total ->
+                        _installState.value = RpkInstallState.Transferring(sent, total)
+                    }
+                )
+
+                if (sppResult is MiBandSppTransport.SppUploadResult.Success) {
+                    break
+                }
+                val diag = (sppResult as MiBandSppTransport.SppUploadResult.Failed).diagnostic
+                if (isNonRetryableRejection(diag)) {
+                    break
+                }
+            }
         } finally {
             if (pausedBle) {
                 bleManager.resumeBleAfterSpp(autoReconnect = true)
             }
         }
 
-        when (sppResult) {
+        when (val finalRes = sppResult) {
             is MiBandSppTransport.SppUploadResult.Success -> {
                 _installState.value = RpkInstallState.Completed(
-                    "Đã cài xong BandNav 11 (${sppResult.bytesSent} bytes) qua ${sppResult.transportLabel} lên $resolvedName!"
+                    "Đã cài xong $displayName (${finalRes.bytesSent} bytes) qua ${finalRes.transportLabel} lên $resolvedName!"
                 )
-                return@withContext
             }
             is MiBandSppTransport.SppUploadResult.Failed -> {
-                _installState.value = RpkInstallState.NeedsCompanionFallback(sppResult.diagnostic)
-                onLog("Vela RPK", "Chưa cài trực tiếp được qua SPP — sẵn sàng xuất .rpk", false)
-                return@withContext
+                _installState.value = RpkInstallState.NeedsCompanionFallback(finalRes.diagnostic)
+                onLog("Vela RPK", "Chưa cài thành công lên đồng hồ — xem chi tiết nhật ký SPP", false)
             }
         }
     }

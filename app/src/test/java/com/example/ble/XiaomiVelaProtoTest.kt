@@ -1,0 +1,198 @@
+package com.example.ble
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.CRC32
+
+class XiaomiVelaProtoTest {
+
+    private fun hex(s: String): ByteArray {
+        val clean = s.replace(" ", "")
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    @Test
+    fun sessionConfigFrameMatchesVelaV5Crc() {
+        val frame = XiaomiVelaProto.buildSessionConfigFrame(seq = 0)
+        // Header: A5 A5 02 00 16 00 1D 4D (len=22, crc16-arc=0x4D1D)
+        assertEquals(30, frame.size)
+        assertEquals(0xA5.toByte(), frame[0])
+        assertEquals(0xA5.toByte(), frame[1])
+        assertEquals(0x02.toByte(), frame[2])
+        assertEquals(0x00.toByte(), frame[3])
+        assertEquals(22, (frame[4].toInt() and 0xFF) or ((frame[5].toInt() and 0xFF) shl 8))
+        val crc = (frame[6].toInt() and 0xFF) or ((frame[7].toInt() and 0xFF) shl 8)
+        assertEquals(0x4D1D, crc)
+    }
+
+    @Test
+    fun parsesRealBand11RpkInstallStartApproval() {
+        val realBand11Hex = "08 14 10 01 B2 01 04 1A 02 08 00"
+        val parsed = XiaomiVelaProto.parseRpkInstallStartResponse(hex(realBand11Hex))
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isApproved)
+        assertEquals(0, parsed.cmd)
+    }
+
+    @Test
+    fun parsesRealBand11DataUploadAckWithResumeAndChunk() {
+        val realBand11Hex = "08 16 10 00 C2 01 1C 12 1A 0A 10 C3 FC AF 03 56 F3 46 9D 72 35 53 42 83 8A CB 2E 10 00 20 CA 0D 28 80 60"
+        val parsed = XiaomiVelaProto.parseMassPrepareResponse(hex(realBand11Hex))
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isApproved)
+        assertEquals(22, parsed.packetType)
+        assertEquals(0, parsed.prepareStatus)
+        assertEquals(1738, parsed.resumePosition)
+        assertEquals(12288, parsed.expectedSliceLength)
+    }
+
+    @Test
+    fun buildsExactVelaV5MassSlicesAndVerifiesCrc32() {
+        val fileBytes = ByteArray(2757) { ((it * 31 + 7) and 0xFF).toByte() }
+        val md5 = MessageDigest.getInstance("MD5").digest(fileBytes)
+        val slices = XiaomiVelaProto.buildVelaMassSlices(md5Bytes = md5, fileBytes = fileBytes, sliceSize = 884)
+
+        // Total stream = 2 (00 64) + 16 (md5) + 4 (len) + 2757 + 4 (crc32) = 2783 bytes -> ceil(2783 / 880) = 4 slices
+        assertEquals(4, slices.size)
+
+        // Verify each slice header <HH (totalSlices, 1-based idx) and reassemble stream
+        val reassembled = java.io.ByteArrayOutputStream()
+        slices.forEachIndexed { idx, slice ->
+            assertTrue(slice.size in 5..884)
+            val total = (slice[0].toInt() and 0xFF) or ((slice[1].toInt() and 0xFF) shl 8)
+            val oneBased = (slice[2].toInt() and 0xFF) or ((slice[3].toInt() and 0xFF) shl 8)
+            assertEquals(4, total)
+            assertEquals(idx + 1, oneBased)
+            reassembled.write(slice, 4, slice.size - 4)
+        }
+
+        val stream = reassembled.toByteArray()
+        assertEquals(2 + 16 + 4 + fileBytes.size + 4, stream.size)
+        // Verify fixed 00 64 marker
+        assertEquals(0x00.toByte(), stream[0])
+        assertEquals(0x64.toByte(), stream[1])
+        // Verify MD5
+        assertArrayEquals(md5, stream.copyOfRange(2, 18))
+        // Verify fileLen LE
+        val encodedLen = (stream[18].toInt() and 0xFF) or
+            ((stream[19].toInt() and 0xFF) shl 8) or
+            ((stream[20].toInt() and 0xFF) shl 16) or
+            ((stream[21].toInt() and 0xFF) shl 24)
+        assertEquals(fileBytes.size, encodedLen)
+        // Verify raw file bytes
+        assertArrayEquals(fileBytes, stream.copyOfRange(22, 22 + fileBytes.size))
+        // Verify trailing CRC32 LE over [00..endOfFileBytes]
+        val expectedCrc = CRC32().apply { update(stream, 0, 22 + fileBytes.size) }.value
+        val actualCrc = ((stream[stream.size - 4].toLong() and 0xFFL)) or
+            ((stream[stream.size - 3].toLong() and 0xFFL) shl 8) or
+            ((stream[stream.size - 2].toLong() and 0xFFL) shl 16) or
+            ((stream[stream.size - 1].toLong() and 0xFFL) shl 24)
+        assertEquals(expectedCrc, actualCrc)
+    }
+
+    @Test
+    fun buildsAndParsesRpkListResponse() {
+        val req = XiaomiVelaProto.buildRpkListRequestPacket()
+        // WearPacket { type(1)=20 (08 14), subtype(2)=0 (10 00) }
+        assertArrayEquals(hex("08 14 10 00"), req)
+
+        // Build simulated Band 11 RpkList response:
+        // Command { type=20, sub=0, rpkMessage(22) { rpkList(1) { rpkInfo(1) { id(1), sha(2), name(5) } } } }
+        val app1 = XiaomiVelaProto.encodeStringField(1, "com.aistudio.bandnav.vela") +
+            XiaomiVelaProto.encodeBytesField(2, byteArrayOf(0xAB.toByte(), 0xCD.toByte())) +
+            XiaomiVelaProto.encodeStringField(5, "BandNav 11")
+        val app2 = XiaomiVelaProto.encodeStringField(1, "com.xiaomi.demo") +
+            XiaomiVelaProto.encodeStringField(5, "Demo")
+        val rpkList = XiaomiVelaProto.encodeBytesField(1, app1) + XiaomiVelaProto.encodeBytesField(1, app2)
+        val rpkMessage = XiaomiVelaProto.encodeBytesField(1, rpkList)
+        val packet = XiaomiVelaProto.encodeVarintField(1, 20) +
+            XiaomiVelaProto.encodeVarintField(2, 0) +
+            XiaomiVelaProto.encodeBytesField(22, rpkMessage)
+
+        val parsed = XiaomiVelaProto.parseRpkListResponse(packet)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals("com.aistudio.bandnav.vela", parsed[0].packageId)
+        assertEquals("abcd", parsed[0].shaHex)
+        assertEquals("BandNav 11", parsed[0].name)
+        assertEquals("com.xiaomi.demo", parsed[1].packageId)
+    }
+
+    @Test
+    fun buildsDirectNotificationWearPacket() {
+        val packet = XiaomiVelaProto.buildDirectNotificationPacket(
+            title = "↱ 120 m",
+            body = "Rẽ phải vào đường Lê Lợi",
+            subTitle = "8 phút • 2,4 km",
+            uid = 1042,
+            dateText = "20261218T004500"
+        )
+        val header = XiaomiVelaProto.inspectWearPacketHeader(packet)
+        assertNotNull("Notification packet must pass strict WearPacket grammar", header)
+        assertEquals(7, header!!.first)
+        assertEquals(0, header.second)
+
+        val topFields = XiaomiVelaProto.decodeProtoFieldsStrict(packet)!!
+        val container = topFields.firstOrNull { it.fieldNumber == 9 && it.wireType == 2 }
+        assertNotNull("Container field 9 (NOTIFICATION) must exist", container)
+
+        val notifFields = XiaomiVelaProto.decodeProtoFieldsStrict(container!!.bytesValue)!!
+        val notifyData = notifFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }
+        assertNotNull("NotifyData field 1 must exist", notifyData)
+
+        val dataFields = XiaomiVelaProto.decodeProtoFieldsStrict(notifyData!!.bytesValue)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", dataFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals("BandNav 11", dataFields.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals("↱ 120 m", dataFields.first { it.fieldNumber == 3 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals("8 phút • 2,4 km", dataFields.first { it.fieldNumber == 4 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals("Rẽ phải vào đường Lê Lợi", dataFields.first { it.fieldNumber == 5 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals("20261218T004500", dataFields.first { it.fieldNumber == 6 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(1042L, dataFields.first { it.fieldNumber == 7 }.varintValue)
+    }
+
+    @Test
+    fun bundledRpkIsCompiledAndSignedVelaQuickApp() {
+        val rpkFile = listOf(
+            File("src/main/assets/bandnav11.rpk"),
+            File("app/src/main/assets/bandnav11.rpk")
+        ).firstOrNull { it.exists() }
+        assertNotNull("bandnav11.rpk asset must exist", rpkFile)
+        val bytes = rpkFile!!.readBytes()
+        assertTrue("RPK should be > 2500 bytes when compiled & signed", bytes.size > 2500)
+        assertEquals("com.aistudio.bandnav.vela", XiaomiVelaProto.extractRpkPackageId(bytes))
+
+        // Verify compiled JS entries, QuickApp 3-arg factory, manifest v1.2.0, and META-INF/CERT exist inside ZIP
+        val entries = mutableMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                entries[e.name] = zis.readBytes()
+                e = zis.nextEntry
+            }
+        }
+        assertTrue("manifest.json missing", entries.containsKey("manifest.json"))
+        assertTrue("compiled app.js missing", entries.containsKey("app.js"))
+        assertTrue("compiled pages/index/index.js missing", entries.containsKey("pages/index/index.js"))
+        assertTrue("common/logo.png missing", entries.containsKey("common/logo.png"))
+        assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
+
+        val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
+        assertTrue("manifest.json must have versionCode 4", manifestText.contains("\"versionCode\": 4") || manifestText.contains("\"versionCode\":4"))
+        assertTrue("manifest.json must have versionName 1.2.0", manifestText.contains("\"1.2.0\""))
+
+        val indexJsText = entries["pages/index/index.js"]!!.toString(Charsets.UTF_8)
+        assertTrue("index.js must use 3-arg QuickApp \$app_define\$ factory", indexJsText.contains("function(\$app_require\$, \$app_exports\$, \$app_module\$)"))
+        assertTrue("index.js must attach template to \$app_module\$.exports", indexJsText.contains("\$app_module\$.exports.template"))
+
+        // Verify whole-file RPK Sig Block 42 marker is present
+        val rawLatin = String(bytes, Charsets.ISO_8859_1)
+        assertTrue("RPK Sig Block 42 signature block missing", rawLatin.contains("RPK Sig Block 42"))
+    }
+}

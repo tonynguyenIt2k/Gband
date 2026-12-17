@@ -42,7 +42,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -141,13 +141,13 @@ fun BandNavApp(
     val isFullScreenMap = currentRoute == BandNavRoutes.FULL_MAP
 
     val view = LocalView.current
+    val mapUsesDarkBars =
+        uiState.inAppNavigation.mapLayerStyle != com.example.map.MapLayerStyle.LIGHT
+    val darkBars = if (isFullScreenMap) mapUsesDarkBars else isDarkTheme
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
+        LaunchedEffect(darkBars) {
+            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            val mapUsesDarkBars =
-                uiState.inAppNavigation.mapLayerStyle != com.example.map.MapLayerStyle.LIGHT
-            val darkBars = if (isFullScreenMap) mapUsesDarkBars else isDarkTheme
             insetsController.isAppearanceLightStatusBars = !darkBars
             insetsController.isAppearanceLightNavigationBars = !darkBars
         }
@@ -217,6 +217,14 @@ fun BandNavApp(
     ) { uri ->
         if (uri != null) {
             viewModel.parseMiFitnessLogUri(uri)
+        }
+    }
+
+    val pickCustomRpkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.installCustomRpkToBand(uri)
         }
     }
 
@@ -476,6 +484,15 @@ fun BandNavApp(
                                         }
                                     },
                                     onInstallRpkToBand = viewModel::installRpkToBand,
+                                    onPickCustomRpkFile = {
+                                        pickCustomRpkLauncher.launch(
+                                            arrayOf(
+                                                "application/octet-stream",
+                                                "application/zip",
+                                                "*/*"
+                                            )
+                                        )
+                                    },
                                     onExportRpkFile = { exportRpkLauncher.launch("bandnav11.rpk") },
                                     onPickMiFitnessLogFile = {
                                         pickMiFitnessLogLauncher.launch(

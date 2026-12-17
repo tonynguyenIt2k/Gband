@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
@@ -98,6 +100,7 @@ fun WatchConnectionScreen(
     onDisconnectDevice: () -> Unit,
     onVibrateTest: () -> Unit,
     onInstallRpkToBand: (String) -> Unit,
+    onPickCustomRpkFile: () -> Unit,
     onExportRpkFile: () -> Unit,
     onPickMiFitnessLogFile: () -> Unit,
     onSelectExtractedMiBand: (ExtractedMiBandInfo) -> Unit,
@@ -232,9 +235,9 @@ fun WatchConnectionScreen(
                                 )
                                 Text(
                                     text = if (installState is RpkInstallState.Completed) {
-                                        "Đã cài • Phiên bản 1.1.0"
+                                        "Đã cài • Phiên bản 1.2.0"
                                     } else {
-                                        "Phiên bản 1.1.0 • $rpkSizeKb"
+                                        "Phiên bản 1.2.0 • $rpkSizeKb"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (installState is RpkInstallState.Completed) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant
@@ -319,6 +322,99 @@ fun WatchConnectionScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        // Zero-permission SAF custom .rpk installer (for AIoT-IDE / BandBBS packages)
+                        OutlinedButton(
+                            onClick = {
+                                if (!hasValidKey) {
+                                    showLogGuideSheet = true
+                                } else {
+                                    onPickCustomRpkFile()
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("install_custom_rpk_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Cài tệp .rpk khác từ máy",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Inline recent Vela SPP/RPK diagnostic logs (visible right after tapping Install)
+            val recentVelaLogs = uiState.syncLogs.filter { it.channel.startsWith("Vela") }.take(5)
+            if (recentVelaLogs.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inline_vela_spp_logs_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = CompanionBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Nhật ký SPP gần nhất",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            recentVelaLogs.forEach { entry ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 5.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (entry.success) BadgeGreen else XiaomiOrange)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${entry.timestampFormatted} • ${entry.channel}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = CompanionBlue
+                                        )
+                                        Text(
+                                            text = entry.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

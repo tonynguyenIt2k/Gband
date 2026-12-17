@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,32 +19,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DirectionsBike
-import androidx.compose.material.icons.rounded.DirectionsCar
-import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
@@ -48,25 +44,20 @@ import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.RoundaboutRight
 import androidx.compose.material.icons.rounded.Route
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material.icons.rounded.TurnSharpLeft
 import androidx.compose.material.icons.rounded.TurnSharpRight
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.UTurnLeft
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,13 +69,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.map.ActiveMapRoute
+import com.example.map.GeoPoint
 import com.example.map.InAppRoutingEngine
 import com.example.map.MapLayerStyle
 import com.example.map.NavTargetOutput
@@ -92,10 +83,16 @@ import com.example.map.PlaceSearchResult
 import com.example.model.ManeuverType
 import com.example.model.TravelMode
 import com.example.ui.BandNavUiState
+import com.example.ui.components.ActiveNavigationExpandableSheet
+import com.example.ui.components.ExpandedManeuverStepsOverlay
+import com.example.ui.components.FullScreenSearchOverlay
+import com.example.ui.components.IdleExploreBottomSheet
 import com.example.ui.components.LiveDarkMapCanvas
-import com.example.ui.theme.BadgeGreen
+import com.example.ui.components.RoutePreviewBottomSheet
 import com.example.ui.theme.CompanionBlue
 import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
 fun FullScreenMapScreen(
@@ -105,6 +102,12 @@ fun FullScreenMapScreen(
     onSearchNow: (String) -> Unit,
     onSelectTravelMode: (TravelMode) -> Unit,
     onStartRouteToPlace: (PlaceSearchResult) -> Unit,
+    onStartRouteToMapPoint: (GeoPoint) -> Unit,
+    onResolveAddressAt: suspend (GeoPoint) -> String?,
+    onToggleSavePlace: (PlaceSearchResult) -> Unit,
+    onSaveHomePlace: (PlaceSearchResult) -> Unit,
+    onRemoveRecentPlace: (PlaceSearchResult) -> Unit,
+    onClearRecentPlaces: () -> Unit,
     onSelectPreviewRoute: (Int) -> Unit,
     onConfirmStartNavigation: () -> Unit,
     onCancelRoutePreview: () -> Unit,
@@ -112,37 +115,137 @@ fun FullScreenMapScreen(
     onStopNavigation: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onCycleMapLayer: () -> Unit,
+    onSelectMapLayer: (MapLayerStyle) -> Unit,
     onRequestLocationPermission: () -> Unit
 ) {
+    val context = LocalContext.current
     val nav = uiState.inAppNavigation
     var overviewMode by remember { mutableStateOf(false) }
+    var is3dPerspective by remember { mutableStateOf(false) }
     var recenterTrigger by remember { mutableIntStateOf(0) }
 
-    val effectiveOverview = overviewMode || nav.isPreviewingRoute
-    val useDarkControls = nav.isNavigating || nav.mapLayerStyle != MapLayerStyle.LIGHT
+    var searchOverlayOpen by remember { mutableStateOf(false) }
+    var pinPickerMode by remember { mutableStateOf(false) }
+    var pickedMapPoint by remember {
+        mutableStateOf(nav.currentLocation?.point ?: GeoPoint.DEFAULT_VIETNAM)
+    }
+    var pickedAddressLabel by remember { mutableStateOf("Kéo bản đồ để đặt ghim điểm đến") }
+
+    var stepsListExpanded by remember { mutableStateOf(false) }
+    var navSheetExpanded by remember { mutableStateOf(false) }
+
+    // Voice recognition launcher (wired to Android RecognizerIntent if supported on device)
+    val voiceIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói địa điểm bạn muốn đến")
+        }
+    }
+    val voiceSearchAvailable = remember(context) {
+        voiceIntent.resolveActivity(context.packageManager) != null
+    }
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                onDestinationInputChange(spoken)
+                onSearchNow(spoken)
+            }
+        }
+    }
+
+    // Debounced reverse-geocoding while user moves the pin in "Chọn trên bản đồ" mode
+    LaunchedEffect(pinPickerMode, pickedMapPoint) {
+        if (!pinPickerMode) return@LaunchedEffect
+        pickedAddressLabel = "Đang xác định địa chỉ…"
+        delay(350L)
+        val resolved = onResolveAddressAt(pickedMapPoint)
+        pickedAddressLabel = resolved ?: String.format(
+            Locale.US,
+            "%.5f, %.5f",
+            pickedMapPoint.lat,
+            pickedMapPoint.lon
+        )
+    }
+
+    // Reset expanded overlays when navigation ends
+    LaunchedEffect(nav.isNavigating) {
+        if (!nav.isNavigating) {
+            stepsListExpanded = false
+            navSheetExpanded = false
+        }
+    }
+
+    // Intercept system back button for internal overlays cleanly
+    BackHandler(enabled = searchOverlayOpen || pinPickerMode || stepsListExpanded || navSheetExpanded) {
+        when {
+            searchOverlayOpen -> searchOverlayOpen = false
+            pinPickerMode -> pinPickerMode = false
+            stepsListExpanded -> stepsListExpanded = false
+            navSheetExpanded -> navSheetExpanded = false
+        }
+    }
+
+    val effectiveOverview = overviewMode || (nav.isPreviewingRoute && !pinPickerMode)
+    // Respect the user's selected map layer during BOTH idle and active navigation!
+    val darkCards = nav.mapLayerStyle == MapLayerStyle.DARK
+    val darkCanvasBg = nav.mapLayerStyle != MapLayerStyle.LIGHT
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (useDarkControls) Color(0xFF14161A) else Color(0xFFEDEAE2))
+            .background(if (darkCanvasBg) Color(0xFF14161A) else Color(0xFFEDEAE2))
     ) {
-        // 1. Full-Bleed Interactive Map (Light / Dark / Esri Satellite + Alternative Routes + Duration Pills)
+        // 1. Full-Bleed Interactive Map Canvas
         LiveDarkMapCanvas(
-            route = if (nav.isNavigating) nav.route else nav.activePreviewRoute,
+            route = if (pinPickerMode) null else if (nav.isNavigating) nav.route else nav.activePreviewRoute,
             userLocation = nav.currentLocation,
-            layerStyle = if (nav.isNavigating && nav.mapLayerStyle == MapLayerStyle.LIGHT) {
-                MapLayerStyle.DARK
-            } else {
-                nav.mapLayerStyle
-            },
-            alternativeRoutes = if (nav.isPreviewingRoute) nav.previewRoutes else emptyList(),
-            showRouteDurationPills = nav.isPreviewingRoute && nav.previewRoutes.isNotEmpty(),
+            layerStyle = nav.mapLayerStyle,
+            alternativeRoutes = if (nav.isPreviewingRoute && !pinPickerMode) nav.previewRoutes else emptyList(),
+            showRouteDurationPills = nav.isPreviewingRoute && !pinPickerMode && nav.previewRoutes.isNotEmpty(),
+            activeStep = nav.nextStep ?: nav.currentStep,
+            isNavigating = nav.isNavigating && !pinPickerMode,
+            is3dPerspective = is3dPerspective,
             interactive = true,
             overviewMode = effectiveOverview,
             recenterTrigger = recenterTrigger,
-            initialZoom = if (nav.isNavigating) 16.5f else 15.6f,
+            initialZoom = if (nav.isNavigating) 16.8f else 15.6f,
+            onCenterPointChanged = { center ->
+                if (pinPickerMode) {
+                    pickedMapPoint = center
+                }
+            },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Center Crosshair Pin when in "Chọn trên bản đồ" mode
+        if (pinPickerMode) {
+            Box(
+                modifier = Modifier.align(Alignment.Center),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x44000000))
+                )
+                Icon(
+                    imageVector = Icons.Rounded.LocationOn,
+                    contentDescription = "Ghim chọn vị trí",
+                    tint = Color(0xFFDC2626),
+                    modifier = Modifier
+                        .size(46.dp)
+                        .offset(y = (-20).dp)
+                )
+            }
+        }
 
         // 2. Top Overlay
         Column(
@@ -155,26 +258,68 @@ fun FullScreenMapScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when {
-                nav.isNavigating && nav.route != null -> {
-                    ActiveTurnByTurnBanner(
-                        maneuver = nav.currentStep?.maneuver ?: ManeuverType.STRAIGHT,
-                        distanceText = InAppRoutingEngine.formatDistanceVi(nav.distanceToNextTurnMeters),
-                        instruction = nav.currentStep?.instructionVi ?: "Tiếp tục theo tuyến",
-                        nextManeuver = nav.nextStep?.maneuver,
-                        nextDistanceText = nav.nextStep?.let { InAppRoutingEngine.formatDistanceVi(it.distanceMeters) },
-                        nextInstruction = nav.nextStep?.instructionVi
-                    )
+                pinPickerMode -> {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        SpeedLimitBadge(limit = nav.speedLimitKmh)
-                        LiveSpeedTile(speedKmh = nav.currentLocation?.speedKmh ?: 0)
+                        FloatingBackPillButton(
+                            dark = darkCards,
+                            onClick = { pinPickerMode = false },
+                            tag = "pin_picker_back_button"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (darkCards) Color(0xFF1E222A) else Color.White,
+                            shadowElevation = 6.dp
+                        ) {
+                            Text(
+                                text = "Chọn điểm đến trên bản đồ",
+                                color = if (darkCards) Color.White else Color(0xFF0F172A),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+
+                nav.isNavigating && nav.route != null -> {
+                    if (stepsListExpanded) {
+                        // Expanded stacked turn-by-turn steps list (Screenshot 04:11:32)
+                        ExpandedManeuverStepsOverlay(
+                            steps = nav.route.steps,
+                            currentStepIndex = nav.currentStepIndex,
+                            distanceToNextTurnMeters = nav.distanceToNextTurnMeters,
+                            darkTheme = darkCards,
+                            onCollapse = { stepsListExpanded = false },
+                            modifier = Modifier.padding(bottom = 120.dp)
+                        )
+                    } else {
+                        // Compact top Turn Card (clickable -> expands steps list 04:11:32!)
+                        ActiveTurnByTurnBanner(
+                            maneuver = nav.currentStep?.maneuver ?: ManeuverType.STRAIGHT,
+                            distanceText = InAppRoutingEngine.formatDistanceVi(nav.distanceToNextTurnMeters),
+                            instruction = nav.currentStep?.instructionVi ?: "Tiếp tục theo tuyến",
+                            nextManeuver = nav.nextStep?.maneuver,
+                            nextDistanceText = nav.nextStep?.let { InAppRoutingEngine.formatDistanceVi(it.distanceMeters) },
+                            nextInstruction = nav.nextStep?.instructionVi,
+                            darkTheme = darkCards,
+                            onClick = { stepsListExpanded = true }
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SpeedLimitBadge(limit = nav.speedLimitKmh)
+                            LiveSpeedTile(speedKmh = nav.currentLocation?.speedKmh ?: 0)
+                        }
                     }
                 }
 
                 nav.isPreviewingRoute -> {
-                    // Route Preview Origin -> Destination Floating White Card (Screenshot 03:39)
+                    // Route Preview Origin -> Destination Floating White Card (Screenshot 04:08)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
@@ -186,70 +331,100 @@ fun FullScreenMapScreen(
                             tag = "map_preview_back_button"
                         )
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(24.dp),
                             color = Color.White,
                             shadowElevation = 8.dp,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                // Left visual connector: blue dot -> vertical line -> black square
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(10.dp)
+                                            .size(11.dp)
                                             .clip(CircleShape)
                                             .background(CompanionBlue)
                                     )
-                                    Text(
-                                        text = "Vị trí của bạn",
-                                        color = CompanionBlue,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.dp)
+                                            .height(18.dp)
+                                            .background(Color(0xFFCBD5E1))
                                     )
-                                }
-                                HorizontalDivider(color = Color(0xFFE5E7EB))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(10.dp)
                                             .clip(RoundedCornerShape(2.dp))
                                             .background(Color(0xFF0F172A))
                                     )
-                                    Text(
-                                        text = nav.previewPlace?.shortName ?: uiState.destinationInput,
-                                        color = Color(0xFF0F172A),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            onCancelRoutePreview()
-                                            onDestinationInputChange("")
-                                        },
-                                        modifier = Modifier.testTag("map_preview_clear_button")
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { recenterTrigger += 1 }
                                     ) {
+                                        Text(
+                                            text = "Vị trí của bạn",
+                                            color = CompanionBlue,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Xóa điểm đến",
-                                            tint = Color(0xFF64748B),
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = Color(0xFF94A3B8),
                                             modifier = Modifier.size(18.dp)
                                         )
+                                    }
+                                    HorizontalDivider(color = Color(0xFFE5E7EB))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { searchOverlayOpen = true }
+                                    ) {
+                                        Text(
+                                            text = nav.previewPlace?.shortName ?: uiState.destinationInput,
+                                            color = Color(0xFF0F172A),
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                onCancelRoutePreview()
+                                                onDestinationInputChange("")
+                                                searchOverlayOpen = true
+                                            },
+                                            modifier = Modifier.testTag("map_preview_clear_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Đổi điểm đến",
+                                                tint = Color(0xFF64748B),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -260,25 +435,25 @@ fun FullScreenMapScreen(
                 }
 
                 else -> {
-                    // Idle Explore Mode (Screenshot 03:38): Clean floating back pill + GPS prompt if needed
+                    // Idle Explore Mode
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         FloatingBackPillButton(
-                            dark = useDarkControls,
+                            dark = darkCards,
                             onClick = onBack,
                             tag = "map_search_back_button"
                         )
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (useDarkControls) Color(0xCC1E222A) else Color.White.copy(alpha = 0.94f),
+                            color = if (darkCards) Color(0xCC1E222A) else Color.White.copy(alpha = 0.94f),
                             shadowElevation = 4.dp
                         ) {
                             Text(
                                 text = nav.mapLayerStyle.labelVi,
-                                color = if (useDarkControls) Color.White else Color(0xFF1E293B),
+                                color = if (darkCards) Color.White else Color(0xFF1E293B),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -319,77 +494,162 @@ fun FullScreenMapScreen(
             }
         }
 
-        // 3. Right-Side Floating Circular Controls (matches Screenshots 03:38, 03:39 & 03:16)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 14.dp, bottom = if (nav.isPreviewingRoute) 130.dp else 40.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            MapFloatingCircleButton(
-                icon = Icons.Rounded.Layers,
-                contentDescription = "Chuyển lớp bản đồ (Sáng / Tối / Vệ tinh)",
-                highlighted = nav.mapLayerStyle == MapLayerStyle.SATELLITE,
-                darkSurface = useDarkControls,
-                onClick = onCycleMapLayer,
-                tag = "map_toggle_layer"
-            )
-            MapFloatingCircleButton(
-                icon = if (nav.voiceMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = if (nav.voiceMuted) "Bật giọng nói" else "Tắt giọng nói",
-                highlighted = false,
-                darkSurface = useDarkControls,
-                onClick = onToggleVoiceMute,
-                tag = "map_toggle_voice"
-            )
-            if (nav.isNavigating) {
+        // 3. Right-Side Floating Circular Controls (matches Screenshots 04:08 & 04:11)
+        if (!stepsListExpanded) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp, bottom = if (nav.isPreviewingRoute) 115.dp else 30.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 MapFloatingCircleButton(
-                    icon = Icons.Rounded.Route,
-                    contentDescription = "Xem toàn tuyến đường",
-                    highlighted = overviewMode,
-                    darkSurface = useDarkControls,
-                    onClick = { overviewMode = !overviewMode },
-                    tag = "map_toggle_overview"
+                    icon = Icons.Rounded.Layers,
+                    contentDescription = "Chuyển lớp bản đồ (Sáng / Tối / Vệ tinh)",
+                    highlighted = nav.mapLayerStyle == MapLayerStyle.SATELLITE,
+                    darkSurface = darkCards,
+                    onClick = onCycleMapLayer,
+                    tag = "map_toggle_layer"
+                )
+                MapFloatingCircleButton(
+                    icon = if (nav.voiceMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (nav.voiceMuted) "Bật giọng nói" else "Tắt giọng nói",
+                    highlighted = false,
+                    darkSurface = darkCards,
+                    onClick = onToggleVoiceMute,
+                    tag = "map_toggle_voice"
+                )
+                if (nav.isNavigating || nav.isPreviewingRoute) {
+                    MapFloatingCircleButton(
+                        icon = Icons.Rounded.Route,
+                        contentDescription = "Xem toàn tuyến đường",
+                        highlighted = overviewMode,
+                        darkSurface = darkCards,
+                        onClick = { overviewMode = !overviewMode },
+                        tag = "map_toggle_overview"
+                    )
+                    MapFloatingTextCircleButton(
+                        text = "3D",
+                        contentDescription = "Bật/tắt góc nhìn 3D",
+                        highlighted = is3dPerspective,
+                        darkSurface = darkCards,
+                        onClick = { is3dPerspective = !is3dPerspective },
+                        tag = "map_toggle_3d"
+                    )
+                }
+                MapFloatingCircleButton(
+                    icon = if (nav.isNavigating || nav.isPreviewingRoute) Icons.Rounded.Explore else Icons.Rounded.MyLocation,
+                    contentDescription = "Về vị trí hiện tại",
+                    highlighted = false,
+                    darkSurface = darkCards,
+                    onClick = {
+                        if (!uiState.readiness.locationPermissionGranted) {
+                            onRequestLocationPermission()
+                        }
+                        overviewMode = false
+                        recenterTrigger += 1
+                    },
+                    tag = "map_recenter_gps"
                 )
             }
-            MapFloatingCircleButton(
-                icon = Icons.Rounded.MyLocation,
-                contentDescription = "Về vị trí hiện tại",
-                highlighted = false,
-                darkSurface = useDarkControls,
-                onClick = {
-                    if (!uiState.readiness.locationPermissionGranted) {
-                        onRequestLocationPermission()
-                    }
-                    overviewMode = false
-                    recenterTrigger += 1
-                },
-                tag = "map_recenter_gps"
-            )
         }
 
-        // 4. Bottom Dock: Active Navigation Bar (03:16) | Route Preview Sheet (03:39) | Search & POI Sheet (03:38)
+        // 4. Bottom Dock
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
         ) {
-            Text(
-                text = "BandNavMap • © OSM",
-                color = if (useDarkControls) Color.White.copy(alpha = 0.72f) else Color(0xFF1F2937).copy(alpha = 0.78f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
-            )
+            if (!stepsListExpanded) {
+                Text(
+                    text = "BandNavMap • © OSM",
+                    color = if (darkCanvasBg) Color.White.copy(alpha = 0.72f) else Color(0xFF1F2937).copy(alpha = 0.78f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
+                )
+            }
 
             when {
+                pinPickerMode -> {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        color = Color.White,
+                        shadowElevation = 18.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocationOn,
+                                    contentDescription = null,
+                                    tint = Color(0xFFDC2626),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = pickedAddressLabel,
+                                    color = Color(0xFF0F172A),
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    pinPickerMode = false
+                                    onStartRouteToMapPoint(pickedMapPoint)
+                                },
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = CompanionBlue),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("pin_picker_confirm_button")
+                            ) {
+                                Text(
+                                    text = "Chọn điểm này",
+                                    color = Color.White,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 nav.isNavigating && nav.route != null -> {
-                    ActiveNavigationBottomBar(
+                    ActiveNavigationExpandableSheet(
+                        destinationName = nav.route.destinationName,
                         etaClock = nav.etaClockText.ifBlank { "--:--" },
                         durationText = InAppRoutingEngine.formatDurationVi(nav.remainingDurationSeconds),
                         distanceText = InAppRoutingEngine.formatDistanceVi(nav.remainingDistanceMeters),
+                        darkTheme = darkCards,
+                        expanded = navSheetExpanded && !stepsListExpanded,
+                        mapLayerStyle = nav.mapLayerStyle,
+                        voiceMuted = nav.voiceMuted,
+                        is3dPerspective = is3dPerspective,
+                        onToggleExpanded = {
+                            if (stepsListExpanded) stepsListExpanded = false
+                            navSheetExpanded = !navSheetExpanded
+                        },
+                        onSearchAlongRoute = {
+                            navSheetExpanded = false
+                            searchOverlayOpen = true
+                        },
+                        onSelectMapLayer = onSelectMapLayer,
+                        onToggleVoiceMute = onToggleVoiceMute,
+                        onToggle3dPerspective = { is3dPerspective = !is3dPerspective },
                         onStop = {
                             onStopNavigation()
                             onBack()
@@ -397,9 +657,15 @@ fun FullScreenMapScreen(
                     )
                 }
 
-                nav.isPreviewingRoute -> {
+                nav.isPreviewingRoute && nav.previewPlace != null -> {
+                    val previewPlace = nav.previewPlace
+                    val isSaved = uiState.preferences.savedMapPlaces.any {
+                        it.shortName.equals(previewPlace.shortName, ignoreCase = true) ||
+                            it.shortName.equals("Nhà • ${previewPlace.shortName}", ignoreCase = true)
+                    }
                     RoutePreviewBottomSheet(
-                        place = nav.previewPlace!!,
+                        place = previewPlace,
+                        isPlaceSaved = isSaved,
                         routes = nav.previewRoutes,
                         selectedRouteIndex = nav.selectedRouteIndex,
                         selectedMode = uiState.selectedTravelMode,
@@ -408,6 +674,8 @@ fun FullScreenMapScreen(
                         targetOutput = nav.targetOutput,
                         isCalculating = nav.isCalculatingRoute,
                         errorText = nav.routeError,
+                        onToggleSavePlace = { onToggleSavePlace(previewPlace) },
+                        onSaveHomePlace = { onSaveHomePlace(previewPlace) },
                         onSelectMode = onSelectTravelMode,
                         onSelectRoute = onSelectPreviewRoute,
                         onSelectTargetOutput = onSetTargetOutput,
@@ -417,584 +685,52 @@ fun FullScreenMapScreen(
                 }
 
                 else -> {
-                    IdleSearchBottomSheet(
+                    IdleExploreBottomSheet(
                         query = uiState.destinationInput,
-                        isSearching = nav.isSearchingPlaces || nav.isCalculatingRoute,
-                        results = nav.searchResults,
                         errorText = nav.routeError,
-                        onQueryChange = onDestinationInputChange,
-                        onSearchSubmit = { onSearchNow(uiState.destinationInput) },
-                        onSelectPlace = onStartRouteToPlace,
+                        onOpenSearch = { searchOverlayOpen = true },
                         onQuickPoiTap = { poiQuery ->
                             onDestinationInputChange(poiQuery)
                             onSearchNow(poiQuery)
+                            searchOverlayOpen = true
                         }
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun IdleSearchBottomSheet(
-    query: String,
-    isSearching: Boolean,
-    results: List<PlaceSearchResult>,
-    errorText: String?,
-    onQueryChange: (String) -> Unit,
-    onSearchSubmit: () -> Unit,
-    onSelectPlace: (PlaceSearchResult) -> Unit,
-    onQuickPoiTap: (String) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = Color.White,
-        shadowElevation = 16.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Search suggestions list above search bar when typing (Photon live autocomplete)
-            AnimatedVisibility(visible = results.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height((results.size * 60).coerceAtMost(240).dp)
-                ) {
-                    items(results) { place ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectPlace(place) }
-                                .padding(horizontal = 4.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(CompanionBlue.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocationOn,
-                                    contentDescription = null,
-                                    tint = CompanionBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = place.shortName,
-                                    color = Color(0xFF0F172A),
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = place.addressDetail,
-                                    color = Color(0xFF64748B),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = Color(0xFFF1F5F9))
-                    }
-                }
-            }
-
-            if (!errorText.isNullOrBlank()) {
-                Text(
-                    text = errorText,
-                    color = Color(0xFFDC2626),
-                    fontSize = 12.5.sp
-                )
-            }
-
-            // Rounded "Tìm địa điểm" Search Pill (Screenshot 03:38)
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = {
-                    Text(
-                        text = "Tìm địa điểm",
-                        color = Color(0xFF64748B),
-                        fontSize = 15.sp
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Tìm địa điểm",
-                        tint = Color(0xFF475569)
-                    )
-                },
-                trailingIcon = {
-                    if (isSearching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = CompanionBlue
-                        )
-                    } else if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Xóa",
-                                tint = Color(0xFF64748B)
-                            )
-                        }
+        // 5. Full-Screen White Search Destination Overlay (Screenshot 04:07)
+        if (searchOverlayOpen) {
+            FullScreenSearchOverlay(
+                query = uiState.destinationInput,
+                isSearching = nav.isSearchingPlaces || nav.isCalculatingRoute,
+                results = nav.searchResults,
+                savedPlaces = uiState.preferences.savedMapPlaces,
+                recentPlaces = uiState.preferences.recentPlaces,
+                voiceSearchAvailable = voiceSearchAvailable,
+                onQueryChange = onDestinationInputChange,
+                onSearchSubmit = { onSearchNow(uiState.destinationInput) },
+                onVoiceSearchTap = {
+                    try {
+                        voiceLauncher.launch(voiceIntent)
+                    } catch (_: Exception) {
+                        // Device has no speech recognizer handler
                     }
                 },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color(0xFF0F172A),
-                    unfocusedTextColor = Color(0xFF0F172A),
-                    focusedBorderColor = CompanionBlue,
-                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                    focusedContainerColor = Color(0xFFF8FAFC),
-                    unfocusedContainerColor = Color(0xFFF8FAFC),
-                    cursorColor = CompanionBlue
-                ),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("map_destination_input")
+                onSelectPlace = { place ->
+                    searchOverlayOpen = false
+                    onStartRouteToPlace(place)
+                },
+                onRemoveSavedPlace = onToggleSavePlace,
+                onRemoveRecentPlace = onRemoveRecentPlace,
+                onClearAllRecent = onClearRecentPlaces,
+                onPickOnMap = {
+                    searchOverlayOpen = false
+                    pinPickerMode = true
+                    pickedMapPoint = nav.currentLocation?.point ?: GeoPoint.DEFAULT_VIETNAM
+                },
+                onClose = { searchOverlayOpen = false }
             )
-
-            // Quick POI Chips Row (Screenshot 03:38: Trạm xăng | Trạm sạc | Đổi pin)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                QuickPoiChip(
-                    icon = Icons.Rounded.LocalGasStation,
-                    label = "Trạm xăng",
-                    onClick = { onQuickPoiTap("Trạm xăng") },
-                    tag = "poi_gas_station"
-                )
-                QuickPoiChip(
-                    icon = Icons.Rounded.Bolt,
-                    label = "Trạm sạc",
-                    onClick = { onQuickPoiTap("Trạm sạc VinFast") },
-                    tag = "poi_ev_charger"
-                )
-                QuickPoiChip(
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    label = "Đổi pin",
-                    onClick = { onQuickPoiTap("Trạm đổi pin") },
-                    tag = "poi_battery_swap"
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickPoiChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    tag: String
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = Color.Transparent,
-        modifier = Modifier
-            .height(48.dp)
-            .testTag(tag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = Color(0xFF1E293B),
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = label,
-                color = Color(0xFF0F172A),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun RoutePreviewBottomSheet(
-    place: PlaceSearchResult,
-    routes: List<ActiveMapRoute>,
-    selectedRouteIndex: Int,
-    selectedMode: TravelMode,
-    modeDurationsSec: Map<TravelMode, Int>,
-    etaClockText: String,
-    targetOutput: NavTargetOutput,
-    isCalculating: Boolean,
-    errorText: String?,
-    onSelectMode: (TravelMode) -> Unit,
-    onSelectRoute: (Int) -> Unit,
-    onSelectTargetOutput: (NavTargetOutput) -> Unit,
-    onStart: () -> Unit,
-    onClose: () -> Unit
-) {
-    val activeRoute = routes.getOrNull(selectedRouteIndex) ?: routes.firstOrNull()
-
-    Surface(
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = Color.White,
-        shadowElevation = 18.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Destination header + close button (Screenshot 03:39)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = place.shortName,
-                        color = Color(0xFF0F172A),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = place.addressDetail,
-                        color = Color(0xFF64748B),
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.testTag("route_preview_close_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFF1F5F9)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Đóng",
-                            tint = Color(0xFF334155),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Transport Mode Row with Live Duration (Ô tô | Xe máy | Xe đạp | Đi bộ — Screenshot 03:39)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val modes = listOf(
-                    TravelMode.DRIVING to Icons.Rounded.DirectionsCar,
-                    TravelMode.MOTORCYCLE to Icons.Rounded.TwoWheeler,
-                    TravelMode.BICYCLING to Icons.Rounded.DirectionsBike,
-                    TravelMode.WALKING to Icons.Rounded.DirectionsWalk
-                )
-                modes.forEach { (mode, icon) ->
-                    val selected = selectedMode == mode
-                    val durSec = modeDurationsSec[mode]
-                    val label = if (durSec != null) InAppRoutingEngine.formatDurationVi(durSec) else mode.labelVi
-                    Surface(
-                        onClick = { onSelectMode(mode) },
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) CompanionBlue.copy(alpha = 0.14f) else Color.Transparent,
-                        modifier = Modifier
-                            .height(40.dp)
-                            .testTag("preview_mode_${mode.name.lowercase()}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = mode.labelVi,
-                                tint = if (selected) CompanionBlue else Color(0xFF64748B),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = label,
-                                color = if (selected) CompanionBlue else Color(0xFF475569),
-                                fontSize = 13.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Selectable Alternative Route Cards (Screenshot 03:39: "18 phút / 8,4 km", "Nhanh nhất")
-            if (isCalculating) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = CompanionBlue
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Đang tìm các tuyến đường tối ưu…",
-                        color = Color(0xFF475569),
-                        fontSize = 13.5.sp
-                    )
-                }
-            } else if (!errorText.isNullOrBlank()) {
-                Text(
-                    text = errorText,
-                    color = Color(0xFFDC2626),
-                    fontSize = 13.sp
-                )
-            } else if (routes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    routes.forEachIndexed { idx, route ->
-                        val isSelected = idx == selectedRouteIndex
-                        Surface(
-                            onClick = { onSelectRoute(idx) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) CompanionBlue.copy(alpha = 0.08f) else Color(0xFFF1F5F9),
-                            border = if (isSelected) BorderStroke(1.5.dp, CompanionBlue) else null,
-                            modifier = Modifier.testTag("route_option_card_$idx")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = InAppRoutingEngine.formatDurationVi(route.totalDurationSeconds),
-                                    color = if (isSelected) CompanionBlue else Color(0xFF0F172A),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Text(
-                                        text = InAppRoutingEngine.formatDistanceVi(route.totalDistanceMeters),
-                                        color = Color(0xFF64748B),
-                                        fontSize = 12.5.sp
-                                    )
-                                    if (route.isFastest) {
-                                        Text(
-                                            text = "Nhanh nhất",
-                                            color = BadgeGreen,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (activeRoute != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (activeRoute.viaRoad.isNotBlank()) {
-                            Text(
-                                text = "qua ${activeRoute.viaRoad}",
-                                color = Color(0xFF475569),
-                                fontSize = 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (etaClockText.isNotBlank()) {
-                            Text(
-                                text = "Dự kiến đến lúc $etaClockText",
-                                color = Color(0xFF475569),
-                                fontSize = 13.5.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Segmented "Điện thoại | Đồng hồ" Output Toggle (Screenshot 03:39)
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color(0xFFF1F5F9),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    NavTargetOutput.entries.forEach { target ->
-                        val selected = targetOutput == target
-                        Surface(
-                            onClick = { onSelectTargetOutput(target) },
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) Color.White else Color.Transparent,
-                            shadowElevation = if (selected) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("nav_target_${target.name.lowercase()}")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = target.labelVi,
-                                    color = if (selected) Color(0xFF0F172A) else Color(0xFF475569),
-                                    fontSize = 14.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Bottom Action Row: Hủy | Bắt đầu (Vivid Blue CTA — Screenshot 03:39)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onClose,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    modifier = Modifier
-                        .weight(0.9f)
-                        .height(50.dp)
-                        .testTag("route_preview_cancel_button")
-                ) {
-                    Text(
-                        text = "Hủy tuyến",
-                        color = Color(0xFF0F172A),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-                Button(
-                    onClick = onStart,
-                    enabled = activeRoute != null && !isCalculating,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(containerColor = CompanionBlue),
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .height(50.dp)
-                        .testTag("route_preview_start_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Navigation,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Bắt đầu",
-                        color = Color.White,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveNavigationBottomBar(
-    etaClock: String,
-    durationText: String,
-    distanceText: String,
-    onStop: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = Color(0xFF050507),
-        border = BorderStroke(1.dp, Color(0xFF1F222A)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            EtaMetricColumn(value = etaClock, label = "Giờ đến")
-            EtaMetricColumn(value = durationText, label = "Thời gian")
-            EtaMetricColumn(value = distanceText, label = "Quãng đường")
-            IconButton(
-                onClick = onStop,
-                modifier = Modifier.testTag("map_stop_and_close_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1D1F24)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dừng chỉ dẫn",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
         }
     }
 }
@@ -1034,21 +770,34 @@ private fun ActiveTurnByTurnBanner(
     instruction: String,
     nextManeuver: ManeuverType?,
     nextDistanceText: String?,
-    nextInstruction: String?
+    nextInstruction: String?,
+    darkTheme: Boolean,
+    onClick: () -> Unit
 ) {
-    Column {
+    val cardBg = if (darkTheme) Color(0xFF080A0E) else Color.White
+    val nextPillBg = if (darkTheme) Color(0xFF101319) else Color.White
+    val primaryText = if (darkTheme) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (darkTheme) Color(0xFFE5E7EB) else Color(0xFF334155)
+    val mutedText = if (darkTheme) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val borderStroke = if (darkTheme) BorderStroke(1.dp, Color(0xFF20222A)) else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("active_turn_banner")
+    ) {
         Surface(
             shape = RoundedCornerShape(
                 topStart = 24.dp,
                 topEnd = 24.dp,
-                bottomStart = if (nextInstruction != null) 8.dp else 24.dp,
+                bottomStart = if (nextInstruction != null) 4.dp else 24.dp,
                 bottomEnd = 24.dp
             ),
-            color = Color(0xFF040406),
-            border = BorderStroke(1.dp, Color(0xFF20222A)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(12.dp, RoundedCornerShape(24.dp))
+            color = cardBg,
+            border = borderStroke,
+            shadowElevation = 10.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
@@ -1060,8 +809,8 @@ private fun ActiveTurnByTurnBanner(
                 Icon(
                     imageVector = mapManeuverVector(maneuver),
                     contentDescription = maneuver.vietnameseLabel,
-                    tint = Color.White,
-                    modifier = Modifier.size(46.dp)
+                    tint = primaryText,
+                    modifier = Modifier.size(44.dp)
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1069,7 +818,7 @@ private fun ActiveTurnByTurnBanner(
                 ) {
                     Text(
                         text = distanceText,
-                        color = Color.White,
+                        color = primaryText,
                         fontFamily = SpaceGroteskFamily,
                         fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
@@ -1077,7 +826,7 @@ private fun ActiveTurnByTurnBanner(
                     )
                     Text(
                         text = instruction,
-                        color = Color(0xFFE5E7EB),
+                        color = secondaryText,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 2,
@@ -1090,8 +839,9 @@ private fun ActiveTurnByTurnBanner(
         if (nextManeuver != null && nextDistanceText != null && nextInstruction != null) {
             Surface(
                 shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
-                color = Color(0xFF0B0C10),
-                border = BorderStroke(1.dp, Color(0xFF1F222A))
+                color = nextPillBg,
+                border = borderStroke,
+                shadowElevation = 8.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -1100,18 +850,18 @@ private fun ActiveTurnByTurnBanner(
                 ) {
                     Text(
                         text = "Tiếp theo",
-                        color = Color(0xFF94A3B8),
+                        color = mutedText,
                         fontSize = 13.sp
                     )
                     Icon(
                         imageVector = mapManeuverVector(nextManeuver),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = primaryText,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = "$nextDistanceText  $nextInstruction",
-                        color = Color.White,
+                        color = primaryText,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -1149,7 +899,7 @@ private fun LiveSpeedTile(speedKmh: Int) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
-        border = BorderStroke(2.dp, Color(0xFF64748B)),
+        border = BorderStroke(2.dp, Color(0xFF475569)),
         modifier = Modifier
             .size(width = 56.dp, height = 56.dp)
             .shadow(6.dp, RoundedCornerShape(14.dp))
@@ -1220,23 +970,43 @@ private fun MapFloatingCircleButton(
 }
 
 @Composable
-private fun EtaMetricColumn(
-    value: String,
-    label: String
+private fun MapFloatingTextCircleButton(
+    text: String,
+    contentDescription: String,
+    highlighted: Boolean,
+    darkSurface: Boolean,
+    onClick: () -> Unit,
+    tag: String
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            color = Color.White,
-            fontFamily = SpaceGroteskFamily,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = label,
-            color = Color(0xFF94A3B8),
-            fontSize = 12.sp
-        )
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.testTag(tag)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .shadow(6.dp, CircleShape)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        highlighted -> CompanionBlue
+                        darkSurface -> Color(0xCC272A32)
+                        else -> Color.White
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                color = when {
+                    highlighted -> Color.White
+                    darkSurface -> Color.White
+                    else -> Color(0xFF0F172A)
+                },
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
     }
 }
 

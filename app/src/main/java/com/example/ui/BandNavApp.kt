@@ -145,7 +145,7 @@ fun BandNavApp(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            val mapUsesDarkBars = uiState.inAppNavigation.isNavigating ||
+            val mapUsesDarkBars =
                 uiState.inAppNavigation.mapLayerStyle != com.example.map.MapLayerStyle.LIGHT
             val darkBars = if (isFullScreenMap) mapUsesDarkBars else isDarkTheme
             insetsController.isAppearanceLightStatusBars = !darkBars
@@ -404,6 +404,34 @@ fun BandNavApp(
                                             }
                                         }
                                     },
+                                    onStartRouteToMapPoint = { point ->
+                                        viewModel.startRouteToMapPoint(point) { ok ->
+                                            if (!ok) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Không tìm được tuyến đường đến vị trí đã chọn")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onResolveAddressAt = viewModel::resolveAddressAt,
+                                    onToggleSavePlace = { place ->
+                                        viewModel.toggleSavedMapPlace(place) { saved ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    if (saved) "Đã lưu ${place.shortName}" else "Đã bỏ lưu ${place.shortName}"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onSaveHomePlace = { place ->
+                                        viewModel.saveHomeMapPlace(place) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Đã đặt ${place.shortName} làm địa chỉ Nhà")
+                                            }
+                                        }
+                                    },
+                                    onRemoveRecentPlace = viewModel::removeRecentPlace,
+                                    onClearRecentPlaces = viewModel::clearRecentPlaces,
                                     onSelectPreviewRoute = viewModel::selectPreviewRoute,
                                     onConfirmStartNavigation = {
                                         viewModel.confirmStartNavigation()
@@ -413,6 +441,7 @@ fun BandNavApp(
                                     onStopNavigation = viewModel::stopInAppNavigation,
                                     onToggleVoiceMute = viewModel::toggleMapVoiceMuted,
                                     onCycleMapLayer = viewModel::cycleMapLayerStyle,
+                                    onSelectMapLayer = viewModel::setMapLayerStyle,
                                     onRequestLocationPermission = ::requestLocationPermission
                                 )
                             }

@@ -258,6 +258,9 @@ class BandNavRepository(private val appContext: Context) {
                     route = primary,
                     etaClockText = etaClock
                 )
+                scope.launch {
+                    preferencesRepository.addRecentPlace(place)
+                }
                 appendLog(
                     "BandNav Map",
                     "Tìm thấy ${routes.size} tuyến đến ${place.shortName} (${InAppRoutingEngine.formatDistanceVi(primary.totalDistanceMeters)})",
@@ -377,6 +380,33 @@ class BandNavRepository(private val appContext: Context) {
             MapLayerStyle.SATELLITE -> MapLayerStyle.LIGHT
         }
         _inAppNavigation.value = _inAppNavigation.value.copy(mapLayerStyle = nextLayer)
+    }
+
+    fun setMapLayerStyle(style: MapLayerStyle) {
+        _inAppNavigation.value = _inAppNavigation.value.copy(mapLayerStyle = style)
+    }
+
+    suspend fun reverseGeocodePoint(point: GeoPoint): String? {
+        return InAppRoutingEngine.reverseGeocode(point)
+    }
+
+    suspend fun previewRouteToPoint(point: GeoPoint, travelMode: TravelMode): Boolean {
+        val resolved = InAppRoutingEngine.reverseGeocode(point)
+        val parts = resolved?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val shortName = parts.firstOrNull()
+            ?: String.format(Locale.US, "%.4f, %.4f", point.lat, point.lon)
+        val detail = if (parts.size > 1) {
+            parts.drop(1).joinToString(", ")
+        } else {
+            resolved ?: "Điểm đã chọn trên bản đồ"
+        }
+        val place = PlaceSearchResult(
+            displayName = resolved ?: shortName,
+            shortName = shortName,
+            addressDetail = detail,
+            point = point
+        )
+        return previewRoutesTo(place, travelMode)
     }
 
     fun setTargetOutput(target: NavTargetOutput) {

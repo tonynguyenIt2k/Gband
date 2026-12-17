@@ -20,9 +20,13 @@ import com.example.model.MapQualityZoom
 import com.example.model.MapThemeStyle
 import com.example.model.SpeedDisplayOption
 import com.example.model.VibrationDistanceOption
+import com.example.map.GeoPoint
+import com.example.map.PlaceSearchResult
 import com.example.model.WristOrientation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.bandNavDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "bandnav_preferences"
@@ -41,6 +45,8 @@ class PreferencesRepository(private val context: Context) {
         val LAST_DEVICE_NAME = stringPreferencesKey("last_device_name")
         val LAST_DEVICE_ADDRESS = stringPreferencesKey("last_device_address")
         val SAVED_PLACES = stringPreferencesKey("saved_places")
+        val SAVED_MAP_PLACES_JSON = stringPreferencesKey("saved_map_places_json")
+        val RECENT_PLACES_JSON = stringPreferencesKey("recent_places_json")
 
         // Watch interface customizer keys
         val UI_DISPLAY_MODE = stringPreferencesKey("ui_display_mode")
@@ -110,6 +116,8 @@ class PreferencesRepository(private val context: Context) {
             lastDeviceName = prefs[Keys.LAST_DEVICE_NAME],
             lastDeviceAddress = prefs[Keys.LAST_DEVICE_ADDRESS],
             savedPlaces = places,
+            savedMapPlaces = decodePlaceList(prefs[Keys.SAVED_MAP_PLACES_JSON]),
+            recentPlaces = decodePlaceList(prefs[Keys.RECENT_PLACES_JSON]),
             interfaceConfig = interfaceConfig,
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]
                 ?.takeIf { it.isNotBlank() }
@@ -256,5 +264,108 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
         context.bandNavDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun addRecentPlace(place: PlaceSearchResult) {
+        context.bandNavDataStore.edit { prefs ->
+            val current = decodePlaceList(prefs[Keys.RECENT_PLACES_JSON])
+                .filterNot { it.shortName.equals(place.shortName, ignoreCase = true) &&
+                    kotlin.math.abs(it.point.lat - place.point.lat) < 0.0005 &&
+                    kotlin.math.abs(it.point.lon - place.point.lon) < 0.0005 }
+            val updated = (listOf(place) + current).take(15)
+            prefs[Keys.RECENT_PLACES_JSON] = encodePlaceList(updated)
+        }
+    }
+
+    suspend fun removeRecentPlace(place: PlaceSearchResult) {
+        context.bandNavDataStore.edit { prefs ->
+            val updated = decodePlaceList(prefs[Keys.RECENT_PLACES_JSON])
+                .filterNot { it.shortName == place.shortName && it.addressDetail == place.addressDetail }
+            prefs[Keys.RECENT_PLACES_JSON] = encodePlaceList(updated)
+        }
+    }
+
+    suspend fun clearRecentPlaces() {
+        context.bandNavDataStore.edit { prefs ->
+            prefs[Keys.RECENT_PLACES_JSON] = "[]"
+        }
+    }
+
+    suspend fun toggleSavedMapPlace(place: PlaceSearchResult): Boolean {
+        var isNowSaved = false
+        context.bandNavDataStore.edit { prefs ->
+            val current = decodePlaceList(prefs[Keys.SAVED_MAP_PLACES_JSON])
+            val exists = current.any {
+                it.shortName.equals(place.shortName, ignoreCase = true) &&
+                    kotlin.math.abs(it.point.lat - place.point.lat) < 0.0005 &&
+                    kotlin.math.abs(it.point.lon - place.point.lon) < 0.0005
+            }
+            val updated = if (exists) {
+                isNowSaved = false
+                current.filterNot {
+                    it.shortName.equals(place.shortName, ignoreCase = true) &&
+                        kotlin.math.abs(it.point.lat - place.point.lat) < 0.0005 &&
+                        kotlin.math.abs(it.point.lon - place.point.lon) < 0.0005
+                }
+            } else {
+                isNowSaved = true
+                (listOf(place) + current).take(20)
+            }
+            prefs[Keys.SAVED_MAP_PLACES_JSON] = encodePlaceList(updated)
+        }
+        return isNowSaved
+    }
+
+    suspend fun saveHomeMapPlace(place: PlaceSearchResult) {
+        val homeEntry = place.copy(
+            shortName = "Nhà • ${place.shortName}"
+        )
+        context.bandNavDataStore.edit { prefs ->
+            val current = decodePlaceList(prefs[Keys.SAVED_MAP_PLACES_JSON])
+                .filterNot { it.shortName.startsWith("Nhà • ") }
+            val updated = (listOf(homeEntry) + current).take(20)
+            prefs[Keys.SAVED_MAP_PLACES_JSON] = encodePlaceList(updated)
+        }
+    }
+
+    private fun encodePlaceList(places: List<PlaceSearchResult>): String {
+        val arr = JSONArray()
+        for (p in places) {
+            arr.put(
+                JSONObject().apply {
+                    put("displayName", p.displayName)
+                    put("shortName", p.shortName)
+                    put("addressDetail", p.addressDetail)
+                    put("lat", p.point.lat)
+                    put("lon", p.point.lon)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodePlaceList(raw: String?): List<PlaceSearchResult> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<PlaceSearchResult>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val shortName = o.optString("shortName").trim()
+                if (shortName.isEmpty()) continue
+                list += PlaceSearchResult(
+                    displayName = o.optString("displayName", shortName),
+                    shortName = shortName,
+                    addressDetail = o.optString("addressDetail", shortName),
+                    point = GeoPoint(
+                        lat = o.optDouble("lat", GeoPoint.DEFAULT_VIETNAM.lat),
+                        lon = o.optDouble("lon", GeoPoint.DEFAULT_VIETNAM.lon)
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }

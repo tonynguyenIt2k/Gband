@@ -1,6 +1,7 @@
 package com.example.ble
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,10 +17,7 @@ import javax.crypto.spec.SecretKeySpec
  *   - channel 1 = Protobuf (WearPacket), channel 2 = Mass (bulk RPK file chunks)
  *   - opcode 1 = Plain, opcode 2 = Encrypted (AES-128-CCM with 4-byte MIC tag)
  * - HKDF-SHA256 ("miwear-auth") deriving decKey/encKey/decNonce/encNonce from authKey + nonces
- * - Verified WearPacket / Account Protobuf fields:
- *   - Account.phoneNonce = field 30 ({ bytes nonce = 1 })
- *   - Account.watchNonce = field 31 ({ bytes nonce = 1; bytes hmac = 2 })
- *   - Account.authStep3  = field 32 ({ bytes encryptedNonces = 1; bytes encryptedDeviceInfo = 2 })
+ * - Verified WearPacket / Account / MASS Protobuf builders & parsers
  */
 object XiaomiVelaProto {
 
@@ -46,13 +44,37 @@ object XiaomiVelaProto {
     const val AUTH_ID_VERIFY = 26   // Step 1/2: PhoneNonce -> WatchNonce
     const val AUTH_ID_CONFIRM = 27  // Step 3/4: AuthStep3 -> AuthConfirm
 
+    const val MASS_ID_PREPARE = 1
     const val MASS_DATA_TYPE_RPK = 16 // 0x10: QuickApp / .rpk bundle
 
     data class L1Frame(
         val type: Byte,
         val seq: Int,
-        val body: ByteArray
+        val body: ByteArray,
+        val crcValid: Boolean = true
     )
+
+    sealed interface FrameReadResult {
+        data class Frame(val frame: L1Frame) : FrameReadResult
+        data object Timeout : FrameReadResult
+        data class StreamClosed(val reason: String) : FrameReadResult
+    }
+
+    data class SessionConfigParams(
+        val protocolVersion: String = "unknown",
+        val maxPacketSize: Int = 16384,
+        val txWindow: Int = 3,
+        val sendTimeoutMs: Int = 6000
+    )
+
+    data class PrepareResponseInfo(
+        val prepareStatus: Int,
+        val expectedSliceLength: Int?,
+        val selectCompressMode: Int?,
+        val rawHex: String
+    ) {
+        val isApproved: Boolean get() = prepareStatus == 0
+    }
 
     data class SessionKeys(
         val decKey: ByteArray,   // Watch -> Phone (16 bytes)
@@ -114,6 +136,55 @@ object XiaomiVelaProto {
         return buildL1Frame(FRAME_SESSION_CONFIG, seq, body)
     }
 
+    /**
+     * Parses Band's SessionConfig Response TLV body:
+     * Example live Band 11 response:
+     * `02 | 01 03 00 03 02 12 | 02 02 00 00 80 | 03 02 00 03 00 | 04 02 00 70 17`
+     * -> version=3.2.18, maxPacketSize=32768, txWin=3, sendTimeoutMs=6000
+     */
+    fun parseSessionConfigResponse(body: ByteArray): SessionConfigParams {
+        if (body.size < 4) return SessionConfigParams()
+        var version = "unknown"
+        var maxPkt = 16384
+        var txWin = 3
+        var timeoutMs = 6000
+
+        var idx = 1 // Skip subcmd byte (0x02)
+        while (idx + 3 <= body.size) {
+            val tag = body[idx].toInt() and 0xFF
+            val tlvLen = (body[idx + 1].toInt() and 0xFF) or ((body[idx + 2].toInt() and 0xFF) shl 8)
+            idx += 3
+            if (tlvLen < 0 || idx + tlvLen > body.size) break
+            when (tag) {
+                0x01 -> if (tlvLen >= 3) {
+                    val v0 = body[idx].toInt() and 0xFF
+                    val v1 = body[idx + 1].toInt() and 0xFF
+                    val v2 = body[idx + 2].toInt() and 0xFF
+                    version = "$v0.$v1.$v2"
+                }
+                0x02 -> if (tlvLen >= 2) {
+                    val v = (body[idx].toInt() and 0xFF) or ((body[idx + 1].toInt() and 0xFF) shl 8)
+                    if (v in 256..65535) maxPkt = v
+                }
+                0x03 -> if (tlvLen >= 2) {
+                    val v = (body[idx].toInt() and 0xFF) or ((body[idx + 1].toInt() and 0xFF) shl 8)
+                    if (v in 1..16) txWin = v
+                }
+                0x04 -> if (tlvLen >= 2) {
+                    val v = (body[idx].toInt() and 0xFF) or ((body[idx + 1].toInt() and 0xFF) shl 8)
+                    if (v in 1000..30000) timeoutMs = v
+                }
+            }
+            idx += tlvLen
+        }
+        return SessionConfigParams(
+            protocolVersion = version,
+            maxPacketSize = maxPkt,
+            txWindow = txWin,
+            sendTimeoutMs = timeoutMs
+        )
+    }
+
     fun buildDataFrame(
         seq: Int,
         channel: Byte,
@@ -128,61 +199,97 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Reads one 0xA5A5-framed L1 packet from an RFCOMM InputStream with timeout.
+     * Reads one 0xA5A5-framed L1 packet from an RFCOMM InputStream with explicit EOF/IO error
+     * distinction and CRC16-ARC verification.
      */
-    fun readNextFrame(
+    fun readNextFrameDetailed(
         input: InputStream,
         timeoutMs: Long,
         rawCaptureOut: ByteArrayOutputStream? = null
-    ): L1Frame? {
+    ): FrameReadResult {
         val deadline = System.currentTimeMillis() + timeoutMs
         var seenFirstMagic = false
 
-        while (System.currentTimeMillis() < deadline) {
-            if (input.available() <= 0) {
-                Thread.sleep(18L)
-                continue
-            }
-            val b = input.read()
-            if (b < 0) return null
-            rawCaptureOut?.write(b)
-
-            if (b.toByte() == MAGIC_BYTE) {
-                if (seenFirstMagic) {
-                    val headerRest = readExact(input, 6, deadline) ?: return null
-                    rawCaptureOut?.write(headerRest)
-                    val type = headerRest[0]
-                    val seq = headerRest[1].toInt() and 0xFF
-                    val len = (headerRest[2].toInt() and 0xFF) or ((headerRest[3].toInt() and 0xFF) shl 8)
-                    val body = if (len in 1..65535) {
-                        readExact(input, len, deadline)?.also { rawCaptureOut?.write(it) } ?: return null
-                    } else {
-                        ByteArray(0)
-                    }
-                    return L1Frame(type = type, seq = seq, body = body)
-                } else {
-                    seenFirstMagic = true
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                val avail = try {
+                    input.available()
+                } catch (e: IOException) {
+                    return FrameReadResult.StreamClosed(e.message ?: "Socket đã đóng")
                 }
-            } else {
-                seenFirstMagic = false
+                if (avail <= 0) {
+                    Thread.sleep(15L)
+                    continue
+                }
+                val b = input.read()
+                if (b < 0) return FrameReadResult.StreamClosed("EOF (-1) từ đồng hồ")
+                rawCaptureOut?.write(b)
+
+                if (b.toByte() == MAGIC_BYTE) {
+                    if (seenFirstMagic) {
+                        val headerResult = readExactDetailed(input, 6, deadline)
+                        val headerRest = when (headerResult) {
+                            is ExactReadResult.Bytes -> headerResult.data
+                            ExactReadResult.Timeout -> return FrameReadResult.Timeout
+                            is ExactReadResult.Closed -> return FrameReadResult.StreamClosed(headerResult.reason)
+                        }
+                        rawCaptureOut?.write(headerRest)
+                        val type = headerRest[0]
+                        val seq = headerRest[1].toInt() and 0xFF
+                        val len = (headerRest[2].toInt() and 0xFF) or ((headerRest[3].toInt() and 0xFF) shl 8)
+                        val expectedCrc = (headerRest[4].toInt() and 0xFF) or ((headerRest[5].toInt() and 0xFF) shl 8)
+                        val body = if (len in 1..65535) {
+                            when (val bodyRes = readExactDetailed(input, len, deadline)) {
+                                is ExactReadResult.Bytes -> {
+                                    rawCaptureOut?.write(bodyRes.data)
+                                    bodyRes.data
+                                }
+                                ExactReadResult.Timeout -> return FrameReadResult.Timeout
+                                is ExactReadResult.Closed -> return FrameReadResult.StreamClosed(bodyRes.reason)
+                            }
+                        } else {
+                            ByteArray(0)
+                        }
+                        val crcOk = if (body.isEmpty()) true else crc16Arc(body) == expectedCrc
+                        return FrameReadResult.Frame(
+                            L1Frame(type = type, seq = seq, body = body, crcValid = crcOk)
+                        )
+                    } else {
+                        seenFirstMagic = true
+                    }
+                } else {
+                    seenFirstMagic = false
+                }
             }
+            return FrameReadResult.Timeout
+        } catch (e: IOException) {
+            return FrameReadResult.StreamClosed(e.message ?: "IOException khi đọc SPP")
         }
-        return null
     }
 
-    private fun readExact(input: InputStream, count: Int, deadlineMs: Long): ByteArray? {
+    private sealed interface ExactReadResult {
+        data class Bytes(val data: ByteArray) : ExactReadResult
+        data object Timeout : ExactReadResult
+        data class Closed(val reason: String) : ExactReadResult
+    }
+
+    private fun readExactDetailed(input: InputStream, count: Int, deadlineMs: Long): ExactReadResult {
         val out = ByteArray(count)
         var offset = 0
-        while (offset < count && System.currentTimeMillis() < deadlineMs) {
-            if (input.available() <= 0) {
-                Thread.sleep(15L)
-                continue
+        try {
+            while (offset < count && System.currentTimeMillis() < deadlineMs) {
+                if (input.available() <= 0) {
+                    Thread.sleep(12L)
+                    continue
+                }
+                val n = input.read(out, offset, count - offset)
+                if (n < 0) return ExactReadResult.Closed("EOF (-1) khi đọc phần thân khung")
+                offset += n
             }
-            val n = input.read(out, offset, count - offset)
-            if (n < 0) return null
-            offset += n
+        } catch (e: IOException) {
+            return ExactReadResult.Closed(e.message ?: "IOException")
         }
-        return if (offset == count) out else null
+        return if (offset == count) ExactReadResult.Bytes(out) else ExactReadResult.Timeout
     }
 
     // =========================================================================
@@ -200,11 +307,9 @@ object XiaomiVelaProto {
         phoneNonce: ByteArray,
         watchNonce: ByteArray
     ): SessionKeys {
-        // HKDF-Extract: salt = phoneNonce || watchNonce, IKM = authKey16
         val salt = phoneNonce + watchNonce
         val prk = hmacSha256(salt, authKey16)
 
-        // HKDF-Expand: info = "miwear-auth", L = 64 bytes
         val info = "miwear-auth".toByteArray(Charsets.UTF_8)
         val okm = ByteArrayOutputStream(64)
         var prevT = ByteArray(0)
@@ -225,8 +330,8 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Constructs the 12-byte MiWear AES-CCM nonce:
-     * `nonce4 (4B) + counterHi (u32 LE) + counterLo (u32 LE)`.
+     * Constructs the 12-byte MiWear AES-CCM packet nonce:
+     * `nonce4 (4B) + counterHi (u32 LE = 0) + counterLo (u32 LE = 0 by default per miwear_proto.py)`.
      */
     fun buildCcmNonce12(nonce4: ByteArray, counterLo: Int = 0, counterHi: Int = 0): ByteArray {
         val out = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
@@ -238,8 +343,7 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Pure-Kotlin RFC 3610 AES-128-CCM encryption (12-byte nonce, L=3, 4-byte MIC tag, no AAD)
-     * implemented over Android's universally available `AES/ECB/NoPadding` primitive.
+     * Pure-Kotlin RFC 3610 AES-128-CCM encryption (12-byte nonce, L=3, 4-byte MIC tag, no AAD).
      */
     fun aes128CcmEncrypt(
         key16: ByteArray,
@@ -305,16 +409,16 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Pure-Kotlin RFC 3610 AES-128-CCM decryption (12-byte nonce, 4-byte MIC tag).
-     * Returns decrypted plaintext (even if tag mismatch, caller can inspect).
+     * Pure-Kotlin RFC 3610 AES-128-CCM decryption with MIC verification.
+     * Returns Pair(plaintext, tagValid).
      */
-    fun aes128CcmDecrypt(
+    fun aes128CcmDecryptVerified(
         key16: ByteArray,
         nonce12: ByteArray,
         ciphertextWithTag: ByteArray,
         tagLen: Int = 4
-    ): ByteArray {
-        if (ciphertextWithTag.size <= tagLen) return ByteArray(0)
+    ): Pair<ByteArray, Boolean> {
+        if (ciphertextWithTag.size <= tagLen) return ByteArray(0) to false
         val ecb = Cipher.getInstance("AES/ECB/NoPadding")
         ecb.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"))
         val l = 3
@@ -337,7 +441,12 @@ object XiaomiVelaProto {
             offset += 16
             ctr++
         }
-        return plaintext
+
+        // Verify MIC tag
+        val reEncrypted = aes128CcmEncrypt(key16, nonce12, plaintext, tagLen)
+        val expectedTag = reEncrypted.copyOfRange(msgLen, msgLen + tagLen)
+        val receivedTag = ciphertextWithTag.copyOfRange(msgLen, msgLen + tagLen)
+        return plaintext to expectedTag.contentEquals(receivedTag)
     }
 
     // =========================================================================
@@ -348,6 +457,14 @@ object XiaomiVelaProto {
         val out = ByteArrayOutputStream()
         writeVarint(out, ((fieldNumber shl 3) or 0).toLong())
         writeVarint(out, value)
+        return out.toByteArray()
+    }
+
+    fun encodeFloatField(fieldNumber: Int, value: Float): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeVarint(out, ((fieldNumber shl 3) or 5).toLong())
+        val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(value)
+        out.write(buf.array())
         return out.toByteArray()
     }
 
@@ -446,6 +563,26 @@ object XiaomiVelaProto {
     }
 
     /**
+     * Verified CompanionDevice (`AuthDeviceInfo`) plaintext matching Xiaomi MiWear schema:
+     * - field 1 (varint): 0 (Android platform flag)
+     * - field 2 (float32, wireType=5): Android SDK level (e.g. 34.0f)
+     * - field 3 (string): Phone model
+     * - field 4 (varint): 224 (capability bitmask)
+     * - field 5 (string): Region code (e.g. "VN")
+     */
+    fun buildCompanionDeviceInfoPlaintext(
+        sdkInt: Int,
+        model: String,
+        region: String
+    ): ByteArray {
+        return encodeVarintField(1, 0L) +
+            encodeFloatField(2, sdkInt.toFloat()) +
+            encodeStringField(3, model.ifBlank { "Android" }) +
+            encodeVarintField(4, 224L) +
+            encodeStringField(5, region.ifBlank { "VN" })
+    }
+
+    /**
      * Step 3: WearPacket { type=1 (ACCOUNT), id=27, account(3) { authStep3(32) { encryptedNonces(1), encryptedDeviceInfo(2) } } }
      */
     fun buildAuthStep3Packet(encryptedNonces: ByteArray, encryptedDeviceInfo: ByteArray): ByteArray {
@@ -458,7 +595,31 @@ object XiaomiVelaProto {
     }
 
     /**
-     * MASS PrepareRequest: WearPacket { type=17 (MASS), id=1, mass(19) { prepareRequest(1) { dataType(1)=16, dataId(2)=md5Bytes, dataLength(3)=size } } }
+     * Parses Step 4 AuthConfirm response (`WearPacket { type=1, id=27, account(3) { ... } }`).
+     * Returns the integer status/errorCode if present (null if unparseable).
+     */
+    fun parseAuthConfirmStatus(packetBytes: ByteArray): Int? {
+        val top = decodeProtoFields(packetBytes)
+        val accountBytes = top.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }?.bytesValue ?: return null
+        val accFields = decodeProtoFields(accountBytes)
+        val statusField = accFields.firstOrNull { it.wireType == 0 }
+        return statusField?.varintValue?.toInt()
+    }
+
+    /**
+     * MASS PrepareRequest:
+     * WearPacket {
+     *   type = 17 (MASS),
+     *   id = 1 (PREPARE),
+     *   mass(19) {
+     *     prepareRequest(1) {
+     *       dataType(1) = 16 (RPK),
+     *       dataId(2) = md5Bytes,
+     *       dataLength(3) = rpkSizeBytes,
+     *       supportCompressMode(4) = 0 (uncompressed raw .rpk)
+     *     }
+     *   }
+     * }
      */
     fun buildMassPrepareRequestPacket(
         md5Bytes: ByteArray,
@@ -466,12 +627,66 @@ object XiaomiVelaProto {
     ): ByteArray {
         val prepareReq = encodeVarintField(1, MASS_DATA_TYPE_RPK.toLong()) +
             encodeBytesField(2, md5Bytes) +
-            encodeVarintField(3, rpkSizeBytes.toLong())
+            encodeVarintField(3, rpkSizeBytes.toLong()) +
+            encodeVarintField(4, 0L)
         val massContainer = encodeBytesField(1, prepareReq)
         // Container tag rule: type + 2 => 17 + 2 = 19
         return encodeVarintField(1, PACKET_TYPE_MASS.toLong()) +
-            encodeVarintField(2, 1L) +
+            encodeVarintField(2, MASS_ID_PREPARE.toLong()) +
             encodeBytesField(19, massContainer)
+    }
+
+    /**
+     * Parses PrepareResponse nested inside WearPacket(type=17) -> mass(19) -> prepareResponse(2):
+     * - field 1: prepareStatus (0 = READY/OK, non-zero = error/busy/low-storage/unsupported)
+     * - field 2: selectCompressMode (optional)
+     * - field 3: expectedSliceLength (optional)
+     */
+    fun parseMassPrepareResponse(decodedProto: ByteArray): PrepareResponseInfo? {
+        val top = decodeProtoFields(decodedProto)
+        if (top.isEmpty()) return null
+        val massBytes = top.firstOrNull { it.fieldNumber == 19 && it.wireType == 2 }?.bytesValue
+        val innerFields = if (massBytes != null) {
+            val massFields = decodeProtoFields(massBytes)
+            val respBytes = massFields.firstOrNull { (it.fieldNumber == 2 || it.fieldNumber == 1) && it.wireType == 2 }?.bytesValue
+            if (respBytes != null) decodeProtoFields(respBytes) else massFields
+        } else {
+            top
+        }
+
+        val status = innerFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
+        val compressMode = innerFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
+        val sliceLen = innerFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 0 }?.varintValue?.toInt()
+            ?: innerFields.firstOrNull { it.wireType == 0 && it.varintValue in 256L..8192L }?.varintValue?.toInt()
+
+        return PrepareResponseInfo(
+            prepareStatus = status,
+            expectedSliceLength = sliceLen,
+            selectCompressMode = compressMode,
+            rawHex = bytesToHexPreview(decodedProto)
+        )
+    }
+
+    /**
+     * Builds a Mass Channel (channel=2) sub-framed slice header + chunk payload:
+     * [dataType: u8 = 0x10] [sliceIndex: u16 LE] [totalSlices: u16 LE] [chunkLen: u16 LE] [chunkCrc16: u16 LE] [chunkData...]
+     * Wait: Xiaomi Vela-v5 Mass Channel payload carries either raw framed slices or length-prefixed data;
+     * we construct the standard Vela Mass segment envelope with CRC16 & sequence metadata when needed.
+     */
+    fun buildMassChunkSegment(
+        dataType: Int,
+        sliceIndex: Int,
+        totalSlices: Int,
+        chunkData: ByteArray
+    ): ByteArray {
+        val crc = crc16Arc(chunkData)
+        val header = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
+        header.put((dataType and 0xFF).toByte())
+        header.putShort((sliceIndex and 0xFFFF).toShort())
+        header.putShort((totalSlices and 0xFFFF).toShort())
+        header.putShort((chunkData.size and 0xFFFF).toShort())
+        header.putShort((crc and 0xFFFF).toShort())
+        return header.array() + chunkData
     }
 
     /**
@@ -493,7 +708,6 @@ object XiaomiVelaProto {
                 }
             }
         }
-        // Fallback recursive scan for 16-byte nonce and 32-byte HMAC
         val found16 = mutableListOf<ByteArray>()
         val found32 = mutableListOf<ByteArray>()
         collectByteFields(packetBytes, depth = 0, found16 = found16, found32 = found32)

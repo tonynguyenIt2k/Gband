@@ -176,6 +176,8 @@ data class BandNavPreferences(
     val lastDeviceName: String? = null,
     val lastDeviceAddress: String? = null,
     val savedPlaces: List<String> = emptyList(),
+    val savedMapPlaces: List<com.example.map.PlaceSearchResult> = emptyList(),
+    val recentPlaces: List<com.example.map.PlaceSearchResult> = emptyList(),
     val interfaceConfig: BandInterfaceConfig = BandInterfaceConfig(),
     val githubRepoSlug: String = DEFAULT_GITHUB_REPO,
     val autoCheckUpdates: Boolean = true,

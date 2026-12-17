@@ -96,6 +96,9 @@ class MiBandBleManager(
     private var connectAttemptIndex: Int = 0
     private var pendingConnectRunnable: Runnable? = null
     private var connectTimeoutRunnable: Runnable? = null
+    @Volatile
+    private var pausedForSpp: Boolean = false
+    private var suspendedDeviceForSpp: Pair<String, String>? = null
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -505,7 +508,62 @@ class MiBandBleManager(
     }
 
     fun disconnect() {
+        pausedForSpp = false
+        suspendedDeviceForSpp = null
         disconnectInternal(logEvent = true)
+    }
+
+    /**
+     * Cleanly suspends BLE scanning, RSSI polling, and any active BluetoothGatt link before
+     * opening a Bluetooth Classic RFCOMM/SPP socket to the same Mi Band 11, preventing the
+     * wearable radio from terminating the session with GATT status 19 / SPP Broken pipe.
+     */
+    @SuppressLint("MissingPermission")
+    fun pauseBleForSpp(): Boolean {
+        stopScan()
+        cancelConnectTimers()
+        mainHandler.removeCallbacks(rssiPollRunnable)
+
+        val hadActiveGatt = activeGatt != null
+        val currentState = _connectionState.value
+        if (currentState is BleConnectionState.Connected) {
+            suspendedDeviceForSpp = currentState.address to currentState.deviceName
+        } else {
+            suspendedDeviceForSpp = null
+        }
+
+        if (!hadActiveGatt) return false
+
+        pausedForSpp = true
+        newAlertChar = null
+        immediateAlertChar = null
+        batteryChar = null
+        firmwareChar = null
+        try {
+            if (hasConnectPermission()) {
+                activeGatt?.disconnect()
+                activeGatt?.close()
+            }
+        } catch (_: Exception) {
+            // Safe close
+        }
+        activeGatt = null
+        onLog("BLE", "Tạm ngắt phiên BLE GATT để tránh xung đột với kênh RFCOMM/SPP", true)
+        return true
+    }
+
+    fun resumeBleAfterSpp(autoReconnect: Boolean = true) {
+        val previous = suspendedDeviceForSpp
+        pausedForSpp = false
+        suspendedDeviceForSpp = null
+        if (previous != null && autoReconnect && _connectionState.value !is BleConnectionState.CompanionBridge) {
+            val (addr, name) = previous
+            mainHandler.postDelayed({
+                if (!pausedForSpp && activeGatt == null) {
+                    connect(address = addr, displayName = name, autoReconnect = true)
+                }
+            }, 600L)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -762,8 +820,10 @@ class MiBandBleManager(
                 }
 
                 cancelConnectTimers()
-                _connectionState.value = BleConnectionState.Disconnected
-                onLog("BLE", "Mất kết nối $connectedDeviceName (mã $status)", false)
+                if (!pausedForSpp) {
+                    _connectionState.value = BleConnectionState.Disconnected
+                    onLog("BLE", "Mất kết nối $connectedDeviceName (mã $status)", false)
+                }
                 try {
                     if (hasConnectPermission()) {
                         gatt.close()

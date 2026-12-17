@@ -41,24 +41,29 @@ import com.example.map.DarkMapTileLoader
 import com.example.map.GeoPoint
 import com.example.map.InAppRoutingEngine
 import com.example.map.MapLayerStyle
+import com.example.map.RouteManeuverStep
 import com.example.map.TrackedLocation
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
 
 /**
  * Interactive Web-Mercator Map Canvas supporting Light street, Dark street (GPU hue-preserving
- * dark matrix), and Esri World Imagery satellite tiles, plus multi-route alternative polylines
- * with floating duration pills ("18 phút"), destination pin, and directional GPS navigation arrow.
+ * dark matrix), and Esri World Imagery satellite tiles, plus multi-route alternative polylines,
+ * floating duration pills ("18 phút"), on-route white turn arrows, floating blue road-name callout
+ * badges, destination pin, and directional GPS navigation arrow.
  */
 @Composable
 fun LiveDarkMapCanvas(
@@ -68,10 +73,14 @@ fun LiveDarkMapCanvas(
     layerStyle: MapLayerStyle? = null,
     alternativeRoutes: List<ActiveMapRoute> = emptyList(),
     showRouteDurationPills: Boolean = false,
+    activeStep: RouteManeuverStep? = null,
+    isNavigating: Boolean = false,
+    is3dPerspective: Boolean = false,
     interactive: Boolean = true,
     overviewMode: Boolean = false,
     recenterTrigger: Int = 0,
     initialZoom: Float = 16.0f,
+    onCenterPointChanged: ((GeoPoint) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val resolvedLayer = layerStyle ?: if (darkMode) MapLayerStyle.DARK else MapLayerStyle.LIGHT
@@ -89,8 +98,10 @@ fun LiveDarkMapCanvas(
     var zoomLevel by remember { mutableFloatStateOf(initialZoom) }
     var manualPanActive by remember { mutableStateOf(false) }
 
+    val targetZoom = if (is3dPerspective) (initialZoom + 0.85f).coerceAtMost(18.2f) else initialZoom
+
     // Fit bounds when in overview / route preview mode, or follow user GPS when navigating
-    LaunchedEffect(recenterTrigger, overviewMode, route?.polyline?.size) {
+    LaunchedEffect(recenterTrigger, overviewMode, is3dPerspective, route?.polyline?.size) {
         manualPanActive = false
         if (overviewMode && route != null && route.polyline.size >= 2) {
             val allPoints = buildList {
@@ -102,13 +113,15 @@ fun LiveDarkMapCanvas(
             zoomLevel = bounds.second
         } else {
             centerPoint = userLocation?.point ?: route?.origin ?: GeoPoint.DEFAULT_VIETNAM
-            zoomLevel = initialZoom
+            zoomLevel = targetZoom
         }
+        onCenterPointChanged?.invoke(centerPoint)
     }
 
     LaunchedEffect(userLocation?.point, route?.destinationName) {
         if (!manualPanActive && !overviewMode) {
             centerPoint = userLocation?.point ?: route?.origin ?: centerPoint
+            onCenterPointChanged?.invoke(centerPoint)
         } else if (!manualPanActive && overviewMode && route != null) {
             val allPoints = buildList {
                 addAll(route.polyline)
@@ -131,7 +144,9 @@ fun LiveDarkMapCanvas(
                 val centerWorld = latLonToWorldPx(centerPoint.lat, centerPoint.lon, scale)
                 val updatedX = (centerWorld.first - pan.x).coerceIn(0.0, scale)
                 val updatedY = (centerWorld.second - pan.y).coerceIn(0.0, scale)
-                centerPoint = worldPxToLatLon(updatedX, updatedY, scale)
+                val nextCenter = worldPxToLatLon(updatedX, updatedY, scale)
+                centerPoint = nextCenter
+                onCenterPointChanged?.invoke(nextCenter)
             }
         }
     } else {
@@ -187,9 +202,15 @@ fun LiveDarkMapCanvas(
             val tileDrawSize = 256f * fractionalScale
             val worldScale = 256.0 * 2.0.pow(zoomLevel.toDouble())
 
+            val verticalAnchor = if (isNavigating && !overviewMode && !manualPanActive) {
+                if (is3dPerspective) 0.56f else 0.50f
+            } else {
+                0.50f
+            }
+
             val centerWorld = latLonToWorldPx(centerPoint.lat, centerPoint.lon, worldScale)
             val topLeftWorldX = centerWorld.first - w / 2.0
-            val topLeftWorldY = centerWorld.second - h / 2.0
+            val topLeftWorldY = centerWorld.second - h * verticalAnchor
 
             val startTileX = floor(topLeftWorldX / tileDrawSize).toInt()
             val endTileX = ceil((topLeftWorldX + w) / tileDrawSize).toInt()
@@ -217,7 +238,7 @@ fun LiveDarkMapCanvas(
                 }
             }
 
-            // 1. Draw unselected alternative routes first (slate-gray line + dark outline, matching Screenshot 03:39)
+            // 1. Draw unselected alternative routes first (slate-gray line + dark outline)
             for (alt in alternativeRoutes) {
                 if (alt === route || alt.polyline.size < 2) continue
                 val altPath = buildScreenPath(alt.polyline, worldScale, topLeftWorldX, topLeftWorldY)
@@ -238,31 +259,61 @@ fun LiveDarkMapCanvas(
                 val routePath = buildScreenPath(route.polyline, worldScale, topLeftWorldX, topLeftWorldY)
                 drawPath(
                     path = routePath,
-                    color = Color(0x38000000),
-                    style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    color = Color(0x30000000),
+                    style = Stroke(width = if (isNavigating) 19.dp.toPx() else 15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = routePath,
                     color = Color.White,
-                    style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = if (isNavigating) 14.dp.toPx() else 11.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = routePath,
                     color = Color(0xFF1D7AFC),
-                    style = Stroke(width = 7.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = if (isNavigating) 10.dp.toPx() else 7.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
 
-                // Floating duration pills on route preview (matches Screenshot 03:39: "18 phút" blue & gray pills)
+                // Active Navigation overlays: white directional turn arrow on corner + blue road callout pill
+                if (isNavigating) {
+                    val stepTarget = activeStep?.location ?: route.steps.getOrNull(1)?.location
+                    if (stepTarget != null) {
+                        val nearestIdx = findNearestPolylineIndex(route.polyline, stepTarget)
+                        val prevPt = route.polyline[(nearestIdx - 1).coerceAtLeast(0)]
+                        val turnPt = route.polyline[nearestIdx]
+                        val nextPt = route.polyline[(nearestIdx + 1).coerceAtMost(route.polyline.lastIndex)]
+
+                        val prevScreen = toScreenOffset(prevPt, worldScale, topLeftWorldX, topLeftWorldY)
+                        val turnScreen = toScreenOffset(turnPt, worldScale, topLeftWorldX, topLeftWorldY)
+                        val nextScreen = toScreenOffset(nextPt, worldScale, topLeftWorldX, topLeftWorldY)
+
+                        drawOnRouteWhiteTurnArrow(prevScreen, turnScreen, nextScreen)
+
+                        val roadLabel = activeStep?.roadName
+                            ?.takeIf { it.isNotBlank() && it != route.destinationName }
+                            ?: route.viaRoad
+                        if (roadLabel.isNotBlank()) {
+                            val anchorScreen = Offset(
+                                (turnScreen.x + nextScreen.x) / 2f,
+                                (turnScreen.y + nextScreen.y) / 2f
+                            )
+                            drawRoadCalloutPill(
+                                anchor = anchorScreen,
+                                roadName = roadLabel,
+                                bgPaint = pillBgPaint,
+                                textPaint = pillTextPaint
+                            )
+                        }
+                    }
+                }
+
+                // Floating duration pills on route preview ("18 phút" blue & gray pills)
                 if (showRouteDurationPills) {
                     for (alt in alternativeRoutes) {
                         if (alt === route || alt.polyline.size < 2) continue
                         val midPt = alt.polyline[alt.polyline.size / 2]
-                        val midWp = latLonToWorldPx(midPt.lat, midPt.lon, worldScale)
+                        val midScreen = toScreenOffset(midPt, worldScale, topLeftWorldX, topLeftWorldY)
                         drawRouteDurationPill(
-                            center = Offset(
-                                (midWp.first - topLeftWorldX).toFloat(),
-                                (midWp.second - topLeftWorldY).toFloat()
-                            ),
+                            center = midScreen,
                             label = InAppRoutingEngine.formatDurationVi(alt.totalDurationSeconds),
                             bgColorArgb = 0xFF475569.toInt(),
                             bgPaint = pillBgPaint,
@@ -270,12 +321,9 @@ fun LiveDarkMapCanvas(
                         )
                     }
                     val primaryMid = route.polyline[route.polyline.size / 2]
-                    val primaryWp = latLonToWorldPx(primaryMid.lat, primaryMid.lon, worldScale)
+                    val primaryScreen = toScreenOffset(primaryMid, worldScale, topLeftWorldX, topLeftWorldY)
                     drawRouteDurationPill(
-                        center = Offset(
-                            (primaryWp.first - topLeftWorldX).toFloat(),
-                            (primaryWp.second - topLeftWorldY).toFloat()
-                        ),
+                        center = primaryScreen,
                         label = InAppRoutingEngine.formatDurationVi(route.totalDurationSeconds),
                         bgColorArgb = 0xFF1D7AFC.toInt(),
                         bgPaint = pillBgPaint,
@@ -283,30 +331,21 @@ fun LiveDarkMapCanvas(
                     )
                 }
 
-                // Destination marker pin (red circle with white ring, matching Screenshot 03:39)
-                val destWp = latLonToWorldPx(route.destination.lat, route.destination.lon, worldScale)
-                val destOffset = Offset(
-                    (destWp.first - topLeftWorldX).toFloat(),
-                    (destWp.second - topLeftWorldY).toFloat()
-                )
+                // Destination marker pin (red circle with white ring)
+                val destOffset = toScreenOffset(route.destination, worldScale, topLeftWorldX, topLeftWorldY)
                 drawCircle(Color.White, radius = 11.dp.toPx(), center = destOffset)
                 drawCircle(Color(0xFFDC2626), radius = 8.dp.toPx(), center = destOffset)
             }
 
             // 3. Draw live GPS user location puck / directional chevron
             val activePos = userLocation?.point ?: route?.origin ?: GeoPoint.DEFAULT_VIETNAM
-            val userWp = latLonToWorldPx(activePos.lat, activePos.lon, worldScale)
-            val userOffset = Offset(
-                (userWp.first - topLeftWorldX).toFloat(),
-                (userWp.second - topLeftWorldY).toFloat()
-            )
+            val userOffset = toScreenOffset(activePos, worldScale, topLeftWorldX, topLeftWorldY)
             drawCircle(
                 color = Color(0xFF1D7AFC).copy(alpha = 0.22f),
-                radius = 22.dp.toPx(),
+                radius = 24.dp.toPx(),
                 center = userOffset
             )
             if (interactive) {
-                // Vivid directional blue arrow with white halo (matches Screenshots 03:38 & 03:39)
                 rotate(degrees = userLocation?.bearingDeg ?: 0f, pivot = userOffset) {
                     val chevron = Path().apply {
                         moveTo(userOffset.x, userOffset.y - 15.dp.toPx())
@@ -327,6 +366,142 @@ fun LiveDarkMapCanvas(
                 drawCircle(Color(0xFF1D7AFC), radius = 7.dp.toPx(), center = userOffset)
             }
         }
+    }
+}
+
+private fun toScreenOffset(
+    point: GeoPoint,
+    worldScale: Double,
+    topLeftWorldX: Double,
+    topLeftWorldY: Double
+): Offset {
+    val wp = latLonToWorldPx(point.lat, point.lon, worldScale)
+    return Offset(
+        (wp.first - topLeftWorldX).toFloat(),
+        (wp.second - topLeftWorldY).toFloat()
+    )
+}
+
+private fun findNearestPolylineIndex(polyline: List<GeoPoint>, target: GeoPoint): Int {
+    var bestIdx = 0
+    var bestDist = Double.MAX_VALUE
+    for (i in polyline.indices) {
+        val d = InAppRoutingEngine.distanceMeters(polyline[i], target)
+        if (d < bestDist) {
+            bestDist = d
+            bestIdx = i
+        }
+    }
+    return bestIdx
+}
+
+private fun DrawScope.drawOnRouteWhiteTurnArrow(
+    prev: Offset,
+    turn: Offset,
+    next: Offset
+) {
+    val segLen = 20.dp.toPx()
+    val inDx = turn.x - prev.x
+    val inDy = turn.y - prev.y
+    val inLen = hypot(inDx.toDouble(), inDy.toDouble()).toFloat()
+
+    val outDx = next.x - turn.x
+    val outDy = next.y - turn.y
+    val outLen = hypot(outDx.toDouble(), outDy.toDouble()).toFloat()
+    if (outLen < 1f) return
+
+    val uxOut = outDx / outLen
+    val uyOut = outDy / outLen
+
+    val startPt = if (inLen >= 1f) {
+        Offset(turn.x - (inDx / inLen) * segLen, turn.y - (inDy / inLen) * segLen)
+    } else {
+        Offset(turn.x - uxOut * segLen, turn.y - uyOut * segLen)
+    }
+    val tipPt = Offset(turn.x + uxOut * segLen, turn.y + uyOut * segLen)
+
+    val stemPath = Path().apply {
+        moveTo(startPt.x, startPt.y)
+        lineTo(turn.x, turn.y)
+        lineTo(tipPt.x, tipPt.y)
+    }
+    drawPath(
+        path = stemPath,
+        color = Color(0xFF0F172A).copy(alpha = 0.25f),
+        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+    drawPath(
+        path = stemPath,
+        color = Color.White,
+        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+
+    val headLen = 10.dp.toPx()
+    val angle = atan2(uyOut.toDouble(), uxOut.toDouble())
+    val wing1 = Offset(
+        tipPt.x - headLen * cos(angle - 0.58).toFloat(),
+        tipPt.y - headLen * sin(angle - 0.58).toFloat()
+    )
+    val wing2 = Offset(
+        tipPt.x - headLen * cos(angle + 0.58).toFloat(),
+        tipPt.y - headLen * sin(angle + 0.58).toFloat()
+    )
+    val arrowHead = Path().apply {
+        moveTo(tipPt.x, tipPt.y)
+        lineTo(wing1.x, wing1.y)
+        lineTo(wing2.x, wing2.y)
+        close()
+    }
+    drawPath(path = arrowHead, color = Color.White)
+}
+
+private fun DrawScope.drawRoadCalloutPill(
+    anchor: Offset,
+    roadName: String,
+    bgPaint: Paint,
+    textPaint: Paint
+) {
+    val label = if (roadName.length > 26) roadName.take(25) + "…" else roadName
+    textPaint.textSize = 12.5.dp.toPx()
+    val textW = textPaint.measureText(label)
+    val padH = 12.dp.toPx()
+    val pillW = textW + padH * 2f
+    val pillH = 28.dp.toPx()
+    val stemH = 20.dp.toPx()
+
+    val pillCenterX = anchor.x.coerceIn(pillW / 2f + 12.dp.toPx(), size.width - pillW / 2f - 12.dp.toPx())
+    val pillCenterY = (anchor.y - stemH - pillH / 2f).coerceAtLeast(pillH + 80.dp.toPx())
+
+    // Stem connecting pill to road anchor
+    drawLine(
+        color = Color.White,
+        start = Offset(anchor.x, anchor.y),
+        end = Offset(pillCenterX, pillCenterY + pillH / 2f),
+        strokeWidth = 2.5.dp.toPx(),
+        cap = StrokeCap.Round
+    )
+    drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = anchor)
+    drawCircle(color = Color(0xFF1D7AFC), radius = 2.5.dp.toPx(), center = anchor)
+
+    val rect = RectF(
+        pillCenterX - pillW / 2f,
+        pillCenterY - pillH / 2f,
+        pillCenterX + pillW / 2f,
+        pillCenterY + pillH / 2f
+    )
+    drawIntoCanvas { canvas ->
+        val native = canvas.nativeCanvas
+        bgPaint.color = 0x33000000
+        native.drawRoundRect(
+            RectF(rect.left, rect.top + 2.dp.toPx(), rect.right, rect.bottom + 2.dp.toPx()),
+            pillH / 2f,
+            pillH / 2f,
+            bgPaint
+        )
+        bgPaint.color = 0xFF1D7AFC.toInt()
+        native.drawRoundRect(rect, pillH / 2f, pillH / 2f, bgPaint)
+        val baseline = pillCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+        native.drawText(label, pillCenterX, baseline, textPaint)
     }
 }
 
@@ -427,7 +602,6 @@ private fun computeBoundsCenterAndZoom(points: List<GeoPoint>): Pair<GeoPoint, F
         minLon = min(minLon, p.lon)
         maxLon = max(maxLon, p.lon)
     }
-    // Offset slightly south so the route sits cleanly above the bottom preview sheet
     val latSpan = (maxLat - minLat).coerceAtLeast(0.002)
     val center = GeoPoint(((minLat + maxLat) / 2.0) - latSpan * 0.14, (minLon + maxLon) / 2.0)
     val span = max(latSpan, maxLon - minLon).coerceAtLeast(0.002)

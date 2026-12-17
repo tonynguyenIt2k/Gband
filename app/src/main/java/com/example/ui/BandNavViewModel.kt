@@ -42,7 +42,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+import com.example.map.GeoPoint
 import com.example.map.InAppNavigationState
+import com.example.map.MapLayerStyle
 import com.example.map.NavTargetOutput
 import com.example.map.PlaceSearchResult
 import kotlinx.coroutines.Job
@@ -274,8 +276,49 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.cycleMapLayerStyle()
     }
 
+    fun setMapLayerStyle(style: MapLayerStyle) {
+        repo.setMapLayerStyle(style)
+    }
+
     fun setTargetOutput(target: NavTargetOutput) {
         repo.setTargetOutput(target)
+    }
+
+    fun startRouteToMapPoint(point: GeoPoint, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = repo.previewRouteToPoint(point, _travelMode.value)
+            onResult(ok)
+        }
+    }
+
+    suspend fun resolveAddressAt(point: GeoPoint): String? {
+        return repo.reverseGeocodePoint(point)
+    }
+
+    fun toggleSavedMapPlace(place: PlaceSearchResult, onToggled: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val saved = repo.preferencesRepository.toggleSavedMapPlace(place)
+            onToggled(saved)
+        }
+    }
+
+    fun saveHomeMapPlace(place: PlaceSearchResult, onSaved: () -> Unit = {}) {
+        viewModelScope.launch {
+            repo.preferencesRepository.saveHomeMapPlace(place)
+            onSaved()
+        }
+    }
+
+    fun removeRecentPlace(place: PlaceSearchResult) {
+        viewModelScope.launch {
+            repo.preferencesRepository.removeRecentPlace(place)
+        }
+    }
+
+    fun clearRecentPlaces() {
+        viewModelScope.launch {
+            repo.preferencesRepository.clearRecentPlaces()
+        }
     }
 
     fun selectTravelMode(mode: TravelMode) {

@@ -300,47 +300,154 @@ class MiBandSppTransport(
                 return@withContext SppUploadResult.Failed(msg)
             }
 
-            val authStatusCode = confirmBody?.let { XiaomiVelaProto.parseAuthConfirmStatus(it) }
+            val authConfirmInfo = confirmBody?.let { XiaomiVelaProto.parseAuthConfirmInfo(it) }
             onLog(
                 "Vela Auth",
-                "AuthStep4 phản hồi: ${confirmBody?.let { XiaomiVelaProto.bytesToHexPreview(it) } ?: "ACK"} (status=${authStatusCode ?: "OK"})",
+                "AuthStep4 phản hồi: ${authConfirmInfo?.rawHex ?: "ACK"} (status=${authConfirmInfo?.statusCode ?: "OK"}, encType=${authConfirmInfo?.encryptType ?: "?"})",
                 true
             )
 
-            // Brief settle pause before launching MASS PrepareRequest handshake
-            Thread.sleep(150L)
+            // -----------------------------------------------------------------
+            // Step 3.5: Active Post-Auth Drain & Automatic Cipher Mode Lock
+            // Immediately ACK any watch-initiated encrypted frame right after AuthStep4
+            // (eliminating watch retransmissions) and lock the exact Vela-v5 cipher mode
+            // (AES-128-CTR V2 vs AES-128-CCM V1) verified against real Watch -> Phone frames.
+            // -----------------------------------------------------------------
+            var lockedCipherMode: XiaomiVelaProto.DataCipherMode? = null
+            var rxEncCounter = 0
+            val seenRxSignatures = HashSet<String>()
+
+            val drainDeadline = System.currentTimeMillis() + 550L
+            var gotPostAuthFrame = false
+            while (System.currentTimeMillis() < drainDeadline) {
+                val waitSlice = if (gotPostAuthFrame) {
+                    minOf(180L, (drainDeadline - System.currentTimeMillis()).coerceAtLeast(40L))
+                } else {
+                    (drainDeadline - System.currentTimeMillis()).coerceAtLeast(60L)
+                }
+                when (val res = XiaomiVelaProto.readNextFrameDetailed(input, waitSlice)) {
+                    is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                        val msg = "Đồng hồ đóng kênh SPP ngay sau AuthStep4: ${res.reason}"
+                        onLog("Vela SPP", msg, false)
+                        return@withContext SppUploadResult.Failed(msg)
+                    }
+                    XiaomiVelaProto.FrameReadResult.Timeout -> break
+                    is XiaomiVelaProto.FrameReadResult.Frame -> {
+                        val f = res.frame
+                        if (f.type == XiaomiVelaProto.FRAME_DATA) {
+                            safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(PostAuth seq=${f.seq})")
+                            gotPostAuthFrame = true
+                            if (f.body.size > 2) {
+                                val ch = f.body[0]
+                                val op = f.body[1]
+                                val rawPayload = f.body.copyOfRange(2, f.body.size)
+                                val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                                if (seenRxSignatures.add(sig)) {
+                                    val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                        opcode = op,
+                                        rawPayload = rawPayload,
+                                        frameSeq = f.seq,
+                                        sessionKeys = sessionKeys,
+                                        lockedMode = lockedCipherMode,
+                                        expectedCounter = rxEncCounter
+                                    )
+                                    if (dec.verified) {
+                                        if (dec.mode != null && lockedCipherMode == null) {
+                                            lockedCipherMode = dec.mode
+                                            rxEncCounter = dec.counterUsed + 1
+                                            onLog(
+                                                "Vela Crypto",
+                                                "Đã khóa mã hóa kênh SPP: ${dec.mode.label} (type=${dec.packetType}, id=${dec.packetId}, hex=${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 16)})",
+                                                true
+                                            )
+                                        } else {
+                                            rxEncCounter++
+                                            onLog(
+                                                "Vela SPP",
+                                                "Gói đồng hồ sau Auth (seq=${f.seq}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 16)}",
+                                                true
+                                            )
+                                        }
+                                    } else {
+                                        onLog(
+                                            "Vela Crypto",
+                                            "Gói mã hóa sau Auth (seq=${f.seq}, ch=$ch, op=$op, ${rawPayload.size}B): raw=${XiaomiVelaProto.bytesToHexPreview(rawPayload, 16)}",
+                                            false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // -----------------------------------------------------------------
             // Step 4: Strict MASS PrepareRequest -> PrepareResponse Handshake Gate
-            // Uses verified zero-counter AES-CCM nonce (`encNonce + 0x00000000 + 0x00000000`),
-            // with automatic single fallback probe (`counterLo = 1`) ONLY if watch stays connected & silent.
+            // Uses locked cipher mode (or prioritizes V2 AES-CTR when AuthConfirm encType=2),
+            // strictly filters background WearPackets, and NEVER blasts raw .rpk without approval.
             // -----------------------------------------------------------------
             onStatus("Đang bắt tay khởi tạo truyền .rpk (MASS Prepare)…", 0.50f)
             val md5Bytes = MessageDigest.getInstance("MD5").digest(rpkBytes)
             val md5Hex = md5Bytes.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
-            val prepareProto = XiaomiVelaProto.buildMassPrepareRequestPacket(
-                md5Bytes = md5Bytes,
-                rpkSizeBytes = rpkBytes.size
+
+            data class PrepareAttempt(
+                val packetType: Int,
+                val cipherMode: XiaomiVelaProto.DataCipherMode
             )
 
-            var activeEncCounterMode: Int? = null // 0 = fixed zero-nonce (miwear_proto.py), 1 = incrementing
+            val preferredDefaultMode = if (authConfirmInfo?.encryptType == 2) {
+                XiaomiVelaProto.DataCipherMode.AES_CTR_KEY_AS_IV
+            } else {
+                XiaomiVelaProto.DataCipherMode.AES_CTR_NONCE_ZERO
+            }
+
+            val initialAttempts = if (lockedCipherMode != null) {
+                listOf(
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS_V2, lockedCipherMode!!),
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS, lockedCipherMode!!)
+                )
+            } else {
+                listOf(
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS_V2, preferredDefaultMode),
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS, preferredDefaultMode),
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS_V2, XiaomiVelaProto.DataCipherMode.AES_CTR_NONCE_ZERO),
+                    PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS, XiaomiVelaProto.DataCipherMode.AES_CCM_CTR_LO)
+                ).distinct()
+            }
+
+            var activeCipherMode: XiaomiVelaProto.DataCipherMode = lockedCipherMode ?: preferredDefaultMode
             var prepareResponse: XiaomiVelaProto.PrepareResponseInfo? = null
             var prepareAcked = false
+            var txEncCounter = 0
 
-            for (nonceCounterCandidate in listOf(0, 1)) {
+            val attemptQueue = ArrayDeque(initialAttempts)
+            val triedAttempts = HashSet<PrepareAttempt>()
+
+            while (attemptQueue.isNotEmpty() && prepareResponse == null) {
+                val attempt = attemptQueue.removeFirst()
+                val effectiveMode = lockedCipherMode ?: attempt.cipherMode
+                val effectiveAttempt = PrepareAttempt(attempt.packetType, effectiveMode)
+                if (!triedAttempts.add(effectiveAttempt)) continue
+
                 if (!connectedSocket.isConnected) {
                     val msg = "Kênh SPP đã ngắt trước khi gửi MASS PrepareRequest."
                     onLog("Vela MASS", msg, false)
                     return@withContext SppUploadResult.Failed(msg)
                 }
 
+                val prepareProto = XiaomiVelaProto.buildMassPrepareRequestPacket(
+                    md5Bytes = md5Bytes,
+                    rpkSizeBytes = rpkBytes.size,
+                    packetType = effectiveAttempt.packetType
+                )
                 val prepSeq = txSeq++
-                val prepNonce = XiaomiVelaProto.buildCcmNonce12(sessionKeys.encNonce, counterLo = nonceCounterCandidate)
-                val prepEncrypted = XiaomiVelaProto.aes128CcmEncrypt(
-                    key16 = sessionKeys.encKey,
-                    nonce12 = prepNonce,
+                val sendCtr = txEncCounter++
+                val prepEncrypted = XiaomiVelaProto.encryptDataPayload(
+                    mode = effectiveAttempt.cipherMode,
+                    sessionKeys = sessionKeys,
                     plaintext = prepareProto,
-                    tagLen = 4
+                    counter = sendCtr
                 )
                 val prepFrame = XiaomiVelaProto.buildDataFrame(
                     seq = prepSeq,
@@ -350,23 +457,20 @@ class MiBandSppTransport(
                 )
                 onLog(
                     "Vela MASS",
-                    "Gửi PrepareRequest (seq=$prepSeq, ctr=$nonceCounterCandidate, size=${rpkBytes.size}B, md5=${md5Hex.take(12)}…)…",
+                    "Gửi PrepareRequest (type=${effectiveAttempt.packetType}, seq=$prepSeq, ${effectiveAttempt.cipherMode.label}, size=${rpkBytes.size}B, md5=${md5Hex.take(12)}…)…",
                     true
                 )
                 safeWriteFrame(connectedSocket, out, prepFrame, "PrepareRequest(seq=$prepSeq)")
 
-                val waitMs = if (nonceCounterCandidate == 0) {
-                    sessionParams.sendTimeoutMs.coerceIn(2_500, 4_500).toLong()
-                } else {
-                    2_500L
-                }
+                val waitMs = sessionParams.sendTimeoutMs.coerceIn(2_600, 3_800).toLong()
                 val prepDeadline = System.currentTimeMillis() + waitMs
                 var streamClosedErr: String? = null
+                var newlyLockedDifferentCipher = false
 
                 while (System.currentTimeMillis() < prepDeadline) {
                     val res = XiaomiVelaProto.readNextFrameDetailed(
                         input = input,
-                        timeoutMs = (prepDeadline - System.currentTimeMillis()).coerceAtLeast(100L)
+                        timeoutMs = (prepDeadline - System.currentTimeMillis()).coerceAtLeast(80L)
                     )
                     when (res) {
                         is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
@@ -382,25 +486,67 @@ class MiBandSppTransport(
                                     onLog("Vela MASS", "Đồng hồ đã ACK PrepareRequest (seq=${resp.seq}) — chờ PrepareResponse…", true)
                                 }
                             } else if (resp.type == XiaomiVelaProto.FRAME_DATA && resp.body.size > 2) {
-                                safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(resp.seq), "ACK(PrepareResponse)")
+                                safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(resp.seq), "ACK(WatchData seq=${resp.seq})")
                                 val respChan = resp.body[0]
                                 val respOp = resp.body[1]
                                 val rawPayload = resp.body.copyOfRange(2, resp.body.size)
-                                val decoded = decryptIncomingPayload(
+                                val sig = "${resp.seq}:${rawPayload.contentHashCode()}"
+                                if (!seenRxSignatures.add(sig)) {
+                                    continue // Deduplicate retransmission already processed
+                                }
+
+                                val dec = XiaomiVelaProto.decryptDataPayloadAuto(
                                     opcode = respOp,
                                     rawPayload = rawPayload,
-                                    sessionKeys = sessionKeys
+                                    frameSeq = resp.seq,
+                                    sessionKeys = sessionKeys,
+                                    lockedMode = lockedCipherMode,
+                                    expectedCounter = rxEncCounter
                                 )
-                                val parsed = XiaomiVelaProto.parseMassPrepareResponse(decoded.first)
-                                onLog(
-                                    "Vela MASS",
-                                    "Nhận PrepareResponse (ch=$respChan, op=$respOp, micOk=${decoded.second}): status=${parsed?.prepareStatus}, slice=${parsed?.expectedSliceLength}, hex=${XiaomiVelaProto.bytesToHexPreview(decoded.first, 20)}",
-                                    parsed?.isApproved == true
-                                )
-                                if (parsed != null) {
-                                    prepareResponse = parsed
-                                    activeEncCounterMode = nonceCounterCandidate
-                                    break
+
+                                if (dec.verified) {
+                                    rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                    if (dec.mode != null && lockedCipherMode == null) {
+                                        lockedCipherMode = dec.mode
+                                        onLog(
+                                            "Vela Crypto",
+                                            "Tự động khóa mã hóa SPP từ phản hồi: ${dec.mode.label} (type=${dec.packetType}, id=${dec.packetId})",
+                                            true
+                                        )
+                                        if (dec.mode != effectiveAttempt.cipherMode) {
+                                            newlyLockedDifferentCipher = true
+                                        }
+                                    }
+
+                                    val parsed = XiaomiVelaProto.parseMassPrepareResponse(dec.plaintext)
+                                    if (parsed != null) {
+                                        onLog(
+                                            "Vela MASS",
+                                            "Nhận PrepareResponse (type=${parsed.packetType}, ${dec.mode?.label ?: "Plain"}): status=${parsed.prepareStatus}, slice=${parsed.expectedSliceLength}, hex=${parsed.rawHex}",
+                                            parsed.isApproved
+                                        )
+                                        prepareResponse = parsed
+                                        activeCipherMode = lockedCipherMode ?: effectiveAttempt.cipherMode
+                                        break
+                                    } else {
+                                        onLog(
+                                            "Vela SPP",
+                                            "Bỏ qua gói nền từ đồng hồ (ch=$respChan, seq=${resp.seq}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 16)}",
+                                            true
+                                        )
+                                        if (newlyLockedDifferentCipher) {
+                                            // Immediately retry PrepareRequest with the newly proven cipher!
+                                            attemptQueue.addFirst(PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS, lockedCipherMode!!))
+                                            attemptQueue.addFirst(PrepareAttempt(XiaomiVelaProto.PACKET_TYPE_MASS_V2, lockedCipherMode!!))
+                                            break
+                                        }
+                                    }
+                                } else {
+                                    onLog(
+                                        "Vela Crypto",
+                                        "Nhận khung mã hóa chưa khớp (ch=$respChan, op=$respOp, seq=${resp.seq}, ${rawPayload.size}B): raw=${XiaomiVelaProto.bytesToHexPreview(rawPayload, 16)}",
+                                        false
+                                    )
                                 }
                             }
                         }
@@ -408,19 +554,17 @@ class MiBandSppTransport(
                 }
 
                 if (streamClosedErr != null) {
-                    val msg = "Đồng hồ đã đóng kênh SPP trong bước bắt tay PrepareRequest (ctr=$nonceCounterCandidate): $streamClosedErr. Khả năng Mi Fitness đang tranh kênh hoặc firmware chặn cài .rpk bên thứ 3."
+                    val msg = "Đồng hồ đã đóng kênh SPP trong bước bắt tay PrepareRequest (type=${effectiveAttempt.packetType}, ${effectiveAttempt.cipherMode.label}): $streamClosedErr."
                     onLog("Vela MASS", msg, false)
                     return@withContext SppUploadResult.Failed(msg)
                 }
-
-                if (prepareResponse != null) break
             }
 
             // NEVER blindly write raw .rpk bytes if PrepareRequest wasn't acknowledged/approved!
             val prep = prepareResponse
             if (prep == null) {
                 val msg = if (prepareAcked) {
-                    "Đồng hồ đã nhận PrepareRequest (L1 ACK) nhưng không trả PrepareResponse duyệt cài .rpk. Đã dừng an toàn để tránh lỗi Broken pipe."
+                    "Đồng hồ đã nhận PrepareRequest (L1 ACK) nhưng chưa trả PrepareResponse duyệt cài .rpk. Đã dừng an toàn để tránh lỗi Broken pipe."
                 } else {
                     "Đồng hồ không phản hồi bước bắt tay PrepareRequest (MASS). Hãy đóng hoàn toàn Mi Fitness, giữ sáng màn hình đồng hồ rồi thử lại."
                 }
@@ -443,12 +587,10 @@ class MiBandSppTransport(
                 .coerceIn(MIN_SAFE_CHUNK_SIZE, minOf(MAX_SAFE_CHUNK_SIZE, maxAllowedBySession))
             val total = rpkBytes.size
             val totalSlices = (total + chunkSize - 1) / chunkSize
-            val useIncrementingCounter = (activeEncCounterMode == 1)
-            var encCounter = 2 // If incrementing mode was negotiated, Prepare used counter=1
 
             onLog(
                 "Vela MASS",
-                "PrepareResponse duyệt OK! Bắt đầu truyền $total bytes theo $totalSlices gói (${chunkSize}B/gói, ctrMode=${if (useIncrementingCounter) "inc" else "fixed-0"})…",
+                "PrepareResponse duyệt OK! Bắt đầu truyền $total bytes theo $totalSlices gói (${chunkSize}B/gói, ${activeCipherMode.label})…",
                 true
             )
 
@@ -464,13 +606,12 @@ class MiBandSppTransport(
                     chunkData = chunkPlain
                 )
 
-                val ctrVal = if (useIncrementingCounter) encCounter++ else 0
-                val chunkNonce = XiaomiVelaProto.buildCcmNonce12(sessionKeys.encNonce, counterLo = ctrVal)
-                val chunkEncrypted = XiaomiVelaProto.aes128CcmEncrypt(
-                    key16 = sessionKeys.encKey,
-                    nonce12 = chunkNonce,
+                val chunkCtr = txEncCounter++
+                val chunkEncrypted = XiaomiVelaProto.encryptDataPayload(
+                    mode = activeCipherMode,
+                    sessionKeys = sessionKeys,
                     plaintext = chunkSegment,
-                    tagLen = 4
+                    counter = chunkCtr
                 )
 
                 val sentSeq = txSeq++
@@ -490,7 +631,8 @@ class MiBandSppTransport(
                     sliceIndex = sliceIndex,
                     totalSlices = totalSlices,
                     sessionTimeoutMs = sessionParams.sendTimeoutMs.toLong(),
-                    sessionKeys = sessionKeys
+                    sessionKeys = sessionKeys,
+                    activeCipherMode = activeCipherMode
                 )
                 if (!ackOk.first) {
                     val msg = "Dừng truyền .rpk tại gói ${sliceIndex + 1}/$totalSlices ($offset/$total bytes): ${ackOk.second}"
@@ -521,10 +663,17 @@ class MiBandSppTransport(
                         val f = res.frame
                         if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
                             safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(InstallDone)")
-                            val decoded = decryptIncomingPayload(f.body[1], f.body.copyOfRange(2, f.body.size), sessionKeys)
+                            val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                opcode = f.body[1],
+                                rawPayload = f.body.copyOfRange(2, f.body.size),
+                                frameSeq = f.seq,
+                                sessionKeys = sessionKeys,
+                                lockedMode = activeCipherMode,
+                                expectedCounter = rxEncCounter++
+                            )
                             onLog(
                                 "Vela MASS",
-                                "Phản hồi hoàn tất từ đồng hồ: ${XiaomiVelaProto.bytesToHexPreview(decoded.first, 20)}",
+                                "Phản hồi hoàn tất từ đồng hồ (type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 20)}",
                                 true
                             )
                             break
@@ -590,7 +739,8 @@ class MiBandSppTransport(
         sliceIndex: Int,
         totalSlices: Int,
         sessionTimeoutMs: Long,
-        sessionKeys: XiaomiVelaProto.SessionKeys
+        sessionKeys: XiaomiVelaProto.SessionKeys,
+        activeCipherMode: XiaomiVelaProto.DataCipherMode
     ): Pair<Boolean, String> {
         val ackTimeout = sessionTimeoutMs.coerceIn(2_500L, 5_000L)
         for (attempt in 0..MAX_CHUNK_RETRIES) {
@@ -633,14 +783,16 @@ class MiBandSppTransport(
                                     return false to "Lỗi gửi ACK cho đồng hồ (${e.message})"
                                 }
                                 if (incoming.body.size > 2) {
-                                    val dec = decryptIncomingPayload(
-                                        incoming.body[1],
-                                        incoming.body.copyOfRange(2, incoming.body.size),
-                                        sessionKeys
+                                    val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                        opcode = incoming.body[1],
+                                        rawPayload = incoming.body.copyOfRange(2, incoming.body.size),
+                                        frameSeq = incoming.seq,
+                                        sessionKeys = sessionKeys,
+                                        lockedMode = activeCipherMode
                                     )
                                     onLog(
                                         "Vela MASS",
-                                        "Nhận trạng thái giữa phiên (gói ${sliceIndex + 1}/$totalSlices): ${XiaomiVelaProto.bytesToHexPreview(dec.first, 14)}",
+                                        "Nhận trạng thái giữa phiên (gói ${sliceIndex + 1}/$totalSlices, type=${dec.packetType}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 14)}",
                                         true
                                     )
                                 }
@@ -656,27 +808,6 @@ class MiBandSppTransport(
             }
         }
         return false to "Đồng hồ không gửi ACK cho gói ${sliceIndex + 1}/$totalSlices (seq=$expectedAckSeq)"
-    }
-
-    /**
-     * Decrypts an incoming watch L2 payload using verified AES-128-CCM MIC check:
-     * tries counterLo=0 first (standard Vela-v5), then counterLo=1 if MIC didn't match.
-     */
-    private fun decryptIncomingPayload(
-        opcode: Byte,
-        rawPayload: ByteArray,
-        sessionKeys: XiaomiVelaProto.SessionKeys
-    ): Pair<ByteArray, Boolean> {
-        if (opcode != XiaomiVelaProto.OPCODE_ENCRYPTED) {
-            return rawPayload to true
-        }
-        val n0 = XiaomiVelaProto.buildCcmNonce12(sessionKeys.decNonce, counterLo = 0)
-        val res0 = XiaomiVelaProto.aes128CcmDecryptVerified(sessionKeys.decKey, n0, rawPayload)
-        if (res0.second) return res0
-
-        val n1 = XiaomiVelaProto.buildCcmNonce12(sessionKeys.decNonce, counterLo = 1)
-        val res1 = XiaomiVelaProto.aes128CcmDecryptVerified(sessionKeys.decKey, n1, rawPayload)
-        return if (res1.second) res1 else res0
     }
 
     @SuppressLint("MissingPermission")

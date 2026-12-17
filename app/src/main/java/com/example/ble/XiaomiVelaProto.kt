@@ -38,14 +38,47 @@ object XiaomiVelaProto {
 
     // WearPacket types & IDs
     const val PACKET_TYPE_ACCOUNT = 1
+    const val PACKET_TYPE_SYSTEM = 2
     const val PACKET_TYPE_MASS = 17
     const val PACKET_TYPE_THIRDPARTY_APP = 20
+    const val PACKET_TYPE_MASS_V2 = 22 // Vela-v5 / Band 9+ Mass Data Upload (container field 24)
 
     const val AUTH_ID_VERIFY = 26   // Step 1/2: PhoneNonce -> WatchNonce
     const val AUTH_ID_CONFIRM = 27  // Step 3/4: AuthStep3 -> AuthConfirm
 
     const val MASS_ID_PREPARE = 1
     const val MASS_DATA_TYPE_RPK = 16 // 0x10: QuickApp / .rpk bundle
+
+    /**
+     * Supported Xiaomi Vela-v5 / MiWear V2 & V1 `opcode = 2` data-plane cipher modes.
+     * - AuthStep3 (`encryptedDeviceInfo`) ALWAYS uses RFC 3610 AES-128-CCM (4B tag, zero-counter nonce).
+     * - Post-auth `opcode = 2` frames use AES-128-CTR (V2 / Vela-v5, no MIC tag) or AES-128-CCM (V1, 4B MIC tag).
+     */
+    enum class DataCipherMode(val label: String, val isCcm: Boolean) {
+        AES_CTR_KEY_AS_IV("AES-CTR(KeyAsIV)", false),
+        AES_CTR_NONCE_ZERO("AES-CTR(Nonce+0)", false),
+        AES_CTR_NONCE_BE1("AES-CTR(Nonce+BE1)", false),
+        AES_CTR_NONCE_CTR_LO("AES-CTR(Nonce+CtrLo)", false),
+        AES_CTR_NONCE_CTR_HI("AES-CTR(Nonce+CtrHi)", false),
+        AES_CCM_CTR_LO("AES-CCM(Nonce+CtrLo)", true),
+        AES_CCM_CTR_HI("AES-CCM(Nonce+CtrHi)", true),
+        AES_CCM_PREFIX2("AES-CCM(Prefix2)", true)
+    }
+
+    data class DecryptedPacketResult(
+        val plaintext: ByteArray,
+        val verified: Boolean,
+        val mode: DataCipherMode?,
+        val counterUsed: Int = 0,
+        val packetType: Int? = null,
+        val packetId: Int? = null
+    )
+
+    data class AuthConfirmInfo(
+        val statusCode: Int?,
+        val encryptType: Int?,
+        val rawHex: String
+    )
 
     data class L1Frame(
         val type: Byte,
@@ -68,6 +101,7 @@ object XiaomiVelaProto {
     )
 
     data class PrepareResponseInfo(
+        val packetType: Int,
         val prepareStatus: Int,
         val expectedSliceLength: Int?,
         val selectCompressMode: Int?,
@@ -218,7 +252,7 @@ object XiaomiVelaProto {
                     return FrameReadResult.StreamClosed(e.message ?: "Socket đã đóng")
                 }
                 if (avail <= 0) {
-                    Thread.sleep(15L)
+                    Thread.sleep(12L)
                     continue
                 }
                 val b = input.read()
@@ -279,7 +313,7 @@ object XiaomiVelaProto {
         try {
             while (offset < count && System.currentTimeMillis() < deadlineMs) {
                 if (input.available() <= 0) {
-                    Thread.sleep(12L)
+                    Thread.sleep(10L)
                     continue
                 }
                 val n = input.read(out, offset, count - offset)
@@ -293,7 +327,7 @@ object XiaomiVelaProto {
     }
 
     // =========================================================================
-    // Cryptography: HKDF-SHA256 ("miwear-auth"), HMAC-SHA256, RFC 3610 AES-128-CCM
+    // Cryptography: HKDF-SHA256 ("miwear-auth"), HMAC-SHA256, AES-128-CTR & RFC 3610 AES-128-CCM
     // =========================================================================
 
     fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
@@ -330,8 +364,7 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Constructs the 12-byte MiWear AES-CCM packet nonce:
-     * `nonce4 (4B) + counterHi (u32 LE = 0) + counterLo (u32 LE = 0 by default per miwear_proto.py)`.
+     * Constructs 12-byte MiWear AES-CCM nonce (`nonce4 + u32LE(word1) + u32LE(word2)`).
      */
     fun buildCcmNonce12(nonce4: ByteArray, counterLo: Int = 0, counterHi: Int = 0): ByteArray {
         val out = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
@@ -340,6 +373,212 @@ object XiaomiVelaProto {
         out.putInt(counterHi)
         out.putInt(counterLo)
         return out.array()
+    }
+
+    /**
+     * Constructs 12-byte MiWear AES-CCM nonce matching Python `nonce4 + struct.pack("<Q", counter)`.
+     */
+    fun buildCcmNonce12Le64(nonce4: ByteArray, counter: Long): ByteArray {
+        val out = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+        out.put(nonce4, 0, minOf(4, nonce4.size))
+        if (nonce4.size < 4) out.put(ByteArray(4 - nonce4.size))
+        out.putLong(counter)
+        return out.array()
+    }
+
+    /**
+     * Standard AES-128-CTR transform (symmetric for encrypt & decrypt, no MIC tag).
+     */
+    fun aes128CtrTransform(
+        key16: ByteArray,
+        iv16: ByteArray,
+        input: ByteArray
+    ): ByteArray {
+        require(iv16.size == 16) { "AES-CTR requires a 16-byte IV" }
+        val cipher = Cipher.getInstance("AES/CTR/NoPadding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key16, "AES"),
+            javax.crypto.spec.IvParameterSpec(iv16)
+        )
+        return cipher.doFinal(input)
+    }
+
+    private fun buildCtrIv16(
+        mode: DataCipherMode,
+        key16: ByteArray,
+        nonce4: ByteArray,
+        counter: Int
+    ): ByteArray {
+        return when (mode) {
+            DataCipherMode.AES_CTR_KEY_AS_IV -> key16.copyOf(16)
+            DataCipherMode.AES_CTR_NONCE_ZERO -> ByteArray(16).also {
+                System.arraycopy(nonce4, 0, it, 0, minOf(4, nonce4.size))
+            }
+            DataCipherMode.AES_CTR_NONCE_BE1 -> ByteArray(16).also {
+                System.arraycopy(nonce4, 0, it, 0, minOf(4, nonce4.size))
+                it[15] = 0x01
+            }
+            DataCipherMode.AES_CTR_NONCE_CTR_LO -> {
+                val buf = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                buf.put(nonce4, 0, minOf(4, nonce4.size))
+                buf.putInt(counter)
+                buf.putInt(0)
+                buf.putInt(0)
+                buf.array()
+            }
+            DataCipherMode.AES_CTR_NONCE_CTR_HI -> {
+                val buf = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                buf.put(nonce4, 0, minOf(4, nonce4.size))
+                buf.putInt(0)
+                buf.putInt(counter)
+                buf.putInt(0)
+                buf.array()
+            }
+            else -> key16.copyOf(16)
+        }
+    }
+
+    /**
+     * Encrypts an outgoing phone -> watch `opcode = 2` payload using the negotiated [DataCipherMode].
+     */
+    fun encryptDataPayload(
+        mode: DataCipherMode,
+        sessionKeys: SessionKeys,
+        plaintext: ByteArray,
+        counter: Int = 0
+    ): ByteArray {
+        return when (mode) {
+            DataCipherMode.AES_CTR_KEY_AS_IV,
+            DataCipherMode.AES_CTR_NONCE_ZERO,
+            DataCipherMode.AES_CTR_NONCE_BE1,
+            DataCipherMode.AES_CTR_NONCE_CTR_LO,
+            DataCipherMode.AES_CTR_NONCE_CTR_HI -> {
+                val iv = buildCtrIv16(mode, sessionKeys.encKey, sessionKeys.encNonce, counter)
+                aes128CtrTransform(sessionKeys.encKey, iv, plaintext)
+            }
+            DataCipherMode.AES_CCM_CTR_LO -> {
+                val nonce = buildCcmNonce12Le64(sessionKeys.encNonce, counter.toLong())
+                aes128CcmEncrypt(sessionKeys.encKey, nonce, plaintext, tagLen = 4)
+            }
+            DataCipherMode.AES_CCM_CTR_HI -> {
+                val nonce = buildCcmNonce12(sessionKeys.encNonce, counterLo = counter, counterHi = 0)
+                aes128CcmEncrypt(sessionKeys.encKey, nonce, plaintext, tagLen = 4)
+            }
+            DataCipherMode.AES_CCM_PREFIX2 -> {
+                val nonce = buildCcmNonce12(sessionKeys.encNonce, counterLo = counter, counterHi = 0)
+                val ct = aes128CcmEncrypt(sessionKeys.encKey, nonce, plaintext, tagLen = 4)
+                val prefix = byteArrayOf((counter and 0xFF).toByte(), ((counter ushr 8) and 0xFF).toByte())
+                prefix + ct
+            }
+        }
+    }
+
+    /**
+     * Decrypts an incoming watch -> phone `opcode = 2` payload with strict cryptographic (AES-CCM MIC)
+     * or exact-length WearPacket protobuf grammar verification (AES-CTR).
+     * If [lockedMode] is non-null, tries it first before auto-probing all known Vela-v5 / MiWear modes.
+     */
+    fun decryptDataPayloadAuto(
+        opcode: Byte,
+        rawPayload: ByteArray,
+        frameSeq: Int,
+        sessionKeys: SessionKeys,
+        lockedMode: DataCipherMode? = null,
+        expectedCounter: Int = 0
+    ): DecryptedPacketResult {
+        if (opcode != OPCODE_ENCRYPTED) {
+            val header = inspectWearPacketHeader(rawPayload)
+            return DecryptedPacketResult(
+                plaintext = rawPayload,
+                verified = true,
+                mode = null,
+                packetType = header?.first,
+                packetId = header?.second
+            )
+        }
+
+        val candidateCounters = linkedSetOf(expectedCounter, 0, 1, 2, 3, frameSeq and 0xFF)
+        val orderedModes = buildList {
+            if (lockedMode != null) add(lockedMode)
+            DataCipherMode.entries.forEach { if (it != lockedMode) add(it) }
+        }
+
+        // Pass 1: Cryptographically authenticated AES-CCM modes (4-byte MIC check)
+        for (mode in orderedModes.filter { it.isCcm }) {
+            when (mode) {
+                DataCipherMode.AES_CCM_PREFIX2 -> {
+                    if (rawPayload.size > 6) {
+                        val embeddedCtr = (rawPayload[0].toInt() and 0xFF) or ((rawPayload[1].toInt() and 0xFF) shl 8)
+                        val bodyCt = rawPayload.copyOfRange(2, rawPayload.size)
+                        for (nonce in listOf(
+                            buildCcmNonce12(sessionKeys.decNonce, counterLo = embeddedCtr, counterHi = 0),
+                            buildCcmNonce12Le64(sessionKeys.decNonce, embeddedCtr.toLong())
+                        )) {
+                            val (pt, ok) = aes128CcmDecryptVerified(sessionKeys.decKey, nonce, bodyCt, tagLen = 4)
+                            if (ok) {
+                                val hdr = inspectWearPacketHeader(pt)
+                                return DecryptedPacketResult(pt, true, mode, embeddedCtr, hdr?.first, hdr?.second)
+                            }
+                        }
+                    }
+                }
+                DataCipherMode.AES_CCM_CTR_LO -> {
+                    for (ctr in candidateCounters) {
+                        val nonce = buildCcmNonce12Le64(sessionKeys.decNonce, ctr.toLong())
+                        val (pt, ok) = aes128CcmDecryptVerified(sessionKeys.decKey, nonce, rawPayload, tagLen = 4)
+                        if (ok) {
+                            val hdr = inspectWearPacketHeader(pt)
+                            return DecryptedPacketResult(pt, true, mode, ctr, hdr?.first, hdr?.second)
+                        }
+                    }
+                }
+                DataCipherMode.AES_CCM_CTR_HI -> {
+                    for (ctr in candidateCounters) {
+                        val nonce = buildCcmNonce12(sessionKeys.decNonce, counterLo = ctr, counterHi = 0)
+                        val (pt, ok) = aes128CcmDecryptVerified(sessionKeys.decKey, nonce, rawPayload, tagLen = 4)
+                        if (ok) {
+                            val hdr = inspectWearPacketHeader(pt)
+                            return DecryptedPacketResult(pt, true, mode, ctr, hdr?.first, hdr?.second)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        // Pass 2: AES-128-CTR modes (V2 / Vela-v5) verified strictly against exact-length WearPacket protobuf grammar
+        for (mode in orderedModes.filter { !it.isCcm }) {
+            val countersForMode = when (mode) {
+                DataCipherMode.AES_CTR_KEY_AS_IV,
+                DataCipherMode.AES_CTR_NONCE_ZERO,
+                DataCipherMode.AES_CTR_NONCE_BE1 -> listOf(0)
+                else -> candidateCounters.toList()
+            }
+            for (ctr in countersForMode) {
+                val iv = buildCtrIv16(mode, sessionKeys.decKey, sessionKeys.decNonce, ctr)
+                val pt = aes128CtrTransform(sessionKeys.decKey, iv, rawPayload)
+                val hdr = inspectWearPacketHeader(pt)
+                if (hdr != null) {
+                    return DecryptedPacketResult(pt, true, mode, ctr, hdr.first, hdr.second)
+                }
+            }
+        }
+
+        // Pass 3: Fallback — try AES-128-CTR with encKey in case a firmware shares key direction
+        val encIv = sessionKeys.encKey.copyOf(16)
+        val altPt = aes128CtrTransform(sessionKeys.encKey, encIv, rawPayload)
+        val altHdr = inspectWearPacketHeader(altPt)
+        if (altHdr != null) {
+            return DecryptedPacketResult(altPt, true, DataCipherMode.AES_CTR_KEY_AS_IV, 0, altHdr.first, altHdr.second)
+        }
+
+        // None matched cleanly — return rawPayload with verified=false for accurate diagnostic logging
+        return DecryptedPacketResult(
+            plaintext = rawPayload,
+            verified = false,
+            mode = null
+        )
     }
 
     /**
@@ -450,7 +689,7 @@ object XiaomiVelaProto {
     }
 
     // =========================================================================
-    // Minimal Protobuf Wire Encoder & Decoder (Zero External Dependency)
+    // Minimal Protobuf Wire Encoder & Strict Decoder (Zero External Dependency)
     // =========================================================================
 
     fun encodeVarintField(fieldNumber: Int, value: Long): ByteArray {
@@ -505,6 +744,7 @@ object XiaomiVelaProto {
             idx = tagPair.second
             val fieldNum = (tag ushr 3).toInt()
             val wireType = (tag and 0x07).toInt()
+            if (fieldNum <= 0) break
             when (wireType) {
                 0 -> {
                     val vPair = readVarint(data, idx) ?: break
@@ -532,6 +772,78 @@ object XiaomiVelaProto {
             }
         }
         return result
+    }
+
+    /**
+     * Strict full-buffer protobuf decoder: returns null if ANY byte is unconsumed,
+     * truncated, has fieldNumber <= 0, or an invalid wireType.
+     */
+    fun decodeProtoFieldsStrict(data: ByteArray): List<ProtoField>? {
+        if (data.isEmpty()) return null
+        val result = mutableListOf<ProtoField>()
+        var idx = 0
+        while (idx < data.size) {
+            val tagPair = readVarint(data, idx) ?: return null
+            val tag = tagPair.first
+            idx = tagPair.second
+            val fieldNum = (tag ushr 3).toInt()
+            val wireType = (tag and 0x07).toInt()
+            if (fieldNum <= 0 || fieldNum > 1024) return null
+            when (wireType) {
+                0 -> {
+                    val vPair = readVarint(data, idx) ?: return null
+                    idx = vPair.second
+                    result += ProtoField(fieldNum, 0, varintValue = vPair.first)
+                }
+                2 -> {
+                    val lenPair = readVarint(data, idx) ?: return null
+                    idx = lenPair.second
+                    val len = lenPair.first.toInt()
+                    if (len < 0 || idx + len > data.size) return null
+                    val slice = data.copyOfRange(idx, idx + len)
+                    idx += len
+                    result += ProtoField(fieldNum, 2, bytesValue = slice)
+                }
+                5 -> {
+                    if (idx + 4 > data.size) return null
+                    idx += 4
+                    result += ProtoField(fieldNum, 5)
+                }
+                1 -> {
+                    if (idx + 8 > data.size) return null
+                    idx += 8
+                    result += ProtoField(fieldNum, 1)
+                }
+                else -> return null
+            }
+        }
+        return if (idx == data.size && result.isNotEmpty()) result else null
+    }
+
+    /**
+     * Validates that [data] is a structurally valid Xiaomi `WearPacket` protobuf:
+     * - Parses 100% of bytes strictly with zero trailing garbage
+     * - Contains `field 1 (type)` in `1..64` and `field 2 (id)` in `0..255`
+     * - Optional container field (if present) either matches `type + 2` or is a valid protobuf sub-message
+     * Returns `Pair(type, id)` if valid, else `null`.
+     */
+    fun inspectWearPacketHeader(data: ByteArray): Pair<Int, Int>? {
+        if (data.size < 4) return null
+        val fields = decodeProtoFieldsStrict(data) ?: return null
+        val typeField = fields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 } ?: return null
+        val idField = fields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 } ?: return null
+        val pktType = typeField.varintValue.toInt()
+        val pktId = idField.varintValue.toInt()
+        if (pktType !in 1..64 || pktId !in 0..255) return null
+        // Extra safety: if there is a 3rd length-delimited field, verify it isn't random garbage
+        val container = fields.firstOrNull { it.fieldNumber == pktType + 2 && it.wireType == 2 }
+        if (container != null && container.bytesValue.isNotEmpty()) {
+            if (decodeProtoFieldsStrict(container.bytesValue) == null) return null
+        } else if (fields.size > 2) {
+            // Every additional field number in a WearPacket must be a plausible field tag (< 100)
+            if (fields.any { it.fieldNumber > 100 }) return null
+        }
+        return pktType to pktId
     }
 
     private fun readVarint(data: ByteArray, start: Int): Pair<Long, Int>? {
@@ -595,23 +907,34 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Parses Step 4 AuthConfirm response (`WearPacket { type=1, id=27, account(3) { ... } }`).
-     * Returns the integer status/errorCode if present (null if unparseable).
+     * Parses Step 4 AuthConfirm response (`WearPacket { type=1, id=27, account(3) { authConfirm(33) { ... } } }`),
+     * extracting both `statusCode` (or error code) and `encryptType` (field 3 inside authConfirm, e.g. 2 = AES-CTR V2).
      */
-    fun parseAuthConfirmStatus(packetBytes: ByteArray): Int? {
+    fun parseAuthConfirmInfo(packetBytes: ByteArray): AuthConfirmInfo {
         val top = decodeProtoFields(packetBytes)
-        val accountBytes = top.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }?.bytesValue ?: return null
+        val accountBytes = top.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }?.bytesValue
+        if (accountBytes == null) {
+            return AuthConfirmInfo(null, null, bytesToHexPreview(packetBytes))
+        }
         val accFields = decodeProtoFields(accountBytes)
-        val statusField = accFields.firstOrNull { it.wireType == 0 }
-        return statusField?.varintValue?.toInt()
+        val directErr = accFields.firstOrNull { it.wireType == 0 }?.varintValue?.toInt()
+        val confirmSub = accFields.firstOrNull { it.wireType == 2 }?.bytesValue
+        if (confirmSub != null) {
+            val cf = decodeProtoFields(confirmSub)
+            val status = cf.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt()
+            val encType = cf.firstOrNull { it.fieldNumber == 3 && it.wireType == 0 }?.varintValue?.toInt()
+            return AuthConfirmInfo(status ?: directErr, encType, bytesToHexPreview(packetBytes))
+        }
+        return AuthConfirmInfo(directErr, null, bytesToHexPreview(packetBytes))
     }
 
     /**
-     * MASS PrepareRequest:
+     * MASS PrepareRequest supporting both Vela-v5 (`packetType = 22`, container field `24`)
+     * and legacy MiWear (`packetType = 17`, container field `19`):
      * WearPacket {
-     *   type = 17 (MASS),
+     *   type = packetType,
      *   id = 1 (PREPARE),
-     *   mass(19) {
+     *   mass(packetType + 2) {
      *     prepareRequest(1) {
      *       dataType(1) = 16 (RPK),
      *       dataId(2) = md5Bytes,
@@ -623,43 +946,46 @@ object XiaomiVelaProto {
      */
     fun buildMassPrepareRequestPacket(
         md5Bytes: ByteArray,
-        rpkSizeBytes: Int
+        rpkSizeBytes: Int,
+        packetType: Int = PACKET_TYPE_MASS_V2
     ): ByteArray {
         val prepareReq = encodeVarintField(1, MASS_DATA_TYPE_RPK.toLong()) +
             encodeBytesField(2, md5Bytes) +
             encodeVarintField(3, rpkSizeBytes.toLong()) +
             encodeVarintField(4, 0L)
         val massContainer = encodeBytesField(1, prepareReq)
-        // Container tag rule: type + 2 => 17 + 2 = 19
-        return encodeVarintField(1, PACKET_TYPE_MASS.toLong()) +
+        val containerFieldNum = packetType + 2
+        return encodeVarintField(1, packetType.toLong()) +
             encodeVarintField(2, MASS_ID_PREPARE.toLong()) +
-            encodeBytesField(19, massContainer)
+            encodeBytesField(containerFieldNum, massContainer)
     }
 
     /**
-     * Parses PrepareResponse nested inside WearPacket(type=17) -> mass(19) -> prepareResponse(2):
-     * - field 1: prepareStatus (0 = READY/OK, non-zero = error/busy/low-storage/unsupported)
-     * - field 2: selectCompressMode (optional)
-     * - field 3: expectedSliceLength (optional)
+     * Strictly parses `PrepareResponse` ONLY when `WearPacket.type` is `MASS` (17) or `MASS_V2` (22).
+     * Never misinterprets background `Account`/`System`/`Clock` packets as a PrepareResponse!
      */
     fun parseMassPrepareResponse(decodedProto: ByteArray): PrepareResponseInfo? {
-        val top = decodeProtoFields(decodedProto)
-        if (top.isEmpty()) return null
-        val massBytes = top.firstOrNull { it.fieldNumber == 19 && it.wireType == 2 }?.bytesValue
-        val innerFields = if (massBytes != null) {
-            val massFields = decodeProtoFields(massBytes)
-            val respBytes = massFields.firstOrNull { (it.fieldNumber == 2 || it.fieldNumber == 1) && it.wireType == 2 }?.bytesValue
-            if (respBytes != null) decodeProtoFields(respBytes) else massFields
-        } else {
-            top
+        val top = decodeProtoFieldsStrict(decodedProto) ?: return null
+        val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        if (pktType != PACKET_TYPE_MASS && pktType != PACKET_TYPE_MASS_V2) {
+            return null
         }
+        val containerTag = pktType + 2
+        val massBytes = top.firstOrNull { it.fieldNumber == containerTag && it.wireType == 2 }?.bytesValue
+            ?: top.firstOrNull { it.wireType == 2 }?.bytesValue
+            ?: return null
+
+        val massFields = decodeProtoFields(massBytes)
+        val respBytes = massFields.firstOrNull { (it.fieldNumber == 2 || it.fieldNumber == 1) && it.wireType == 2 }?.bytesValue
+        val innerFields = if (respBytes != null) decodeProtoFields(respBytes) else massFields
 
         val status = innerFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: 0
         val compressMode = innerFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
         val sliceLen = innerFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 0 }?.varintValue?.toInt()
-            ?: innerFields.firstOrNull { it.wireType == 0 && it.varintValue in 256L..8192L }?.varintValue?.toInt()
+            ?: innerFields.firstOrNull { it.wireType == 0 && it.varintValue in 256L..16384L }?.varintValue?.toInt()
 
         return PrepareResponseInfo(
+            packetType = pktType,
             prepareStatus = status,
             expectedSliceLength = sliceLen,
             selectCompressMode = compressMode,
@@ -670,8 +996,6 @@ object XiaomiVelaProto {
     /**
      * Builds a Mass Channel (channel=2) sub-framed slice header + chunk payload:
      * [dataType: u8 = 0x10] [sliceIndex: u16 LE] [totalSlices: u16 LE] [chunkLen: u16 LE] [chunkCrc16: u16 LE] [chunkData...]
-     * Wait: Xiaomi Vela-v5 Mass Channel payload carries either raw framed slices or length-prefixed data;
-     * we construct the standard Vela Mass segment envelope with CRC16 & sequence metadata when needed.
      */
     fun buildMassChunkSegment(
         dataType: Int,

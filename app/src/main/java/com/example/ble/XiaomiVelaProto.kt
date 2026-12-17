@@ -994,23 +994,65 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Builds a Mass Channel (channel=2) sub-framed slice header + chunk payload:
-     * [dataType: u8 = 0x10] [sliceIndex: u16 LE] [totalSlices: u16 LE] [chunkLen: u16 LE] [chunkCrc16: u16 LE] [chunkData...]
+     * Builds the verified Xiaomi Vela-v5 Channel 2 (`Mass`) binary slices:
+     * 1. Stream envelope:
+     *    `[dataType: u16 BE] [md5: 16B] [fileLen: u32 LE] [fileBytes...] [crc32: u32 LE]`
+     *    where `crc32` is standard IEEE CRC-32 over `[dataType..fileBytes]`.
+     * 2. Per-slice body (each slice fits within [sliceSize] bytes including the 4-byte header):
+     *    `[totalSlices: u16 LE] [sliceIndex1Based: u16 LE (1..totalSlices)] [sliceData...]`
      */
-    fun buildMassChunkSegment(
+    fun buildVelaMassSlices(
         dataType: Int,
-        sliceIndex: Int,
-        totalSlices: Int,
-        chunkData: ByteArray
-    ): ByteArray {
-        val crc = crc16Arc(chunkData)
-        val header = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
-        header.put((dataType and 0xFF).toByte())
-        header.putShort((sliceIndex and 0xFFFF).toShort())
-        header.putShort((totalSlices and 0xFFFF).toShort())
-        header.putShort((chunkData.size and 0xFFFF).toShort())
-        header.putShort((crc and 0xFFFF).toShort())
-        return header.array() + chunkData
+        md5Bytes: ByteArray,
+        fileBytes: ByteArray,
+        sliceSize: Int
+    ): List<ByteArray> {
+        require(md5Bytes.size == 16) { "MD5 phải đủ 16 byte" }
+        val payloadLen = 2 + 16 + 4 + fileBytes.size
+        val payload = ByteArray(payloadLen)
+        // dataType: u16 BIG-ENDIAN (>H)
+        payload[0] = ((dataType ushr 8) and 0xFF).toByte()
+        payload[1] = (dataType and 0xFF).toByte()
+        // md5: 16 bytes
+        System.arraycopy(md5Bytes, 0, payload, 2, 16)
+        // file length: u32 LITTLE-ENDIAN (<I)
+        val fileLen = fileBytes.size
+        payload[18] = (fileLen and 0xFF).toByte()
+        payload[19] = ((fileLen ushr 8) and 0xFF).toByte()
+        payload[20] = ((fileLen ushr 16) and 0xFF).toByte()
+        payload[21] = ((fileLen ushr 24) and 0xFF).toByte()
+        // raw file bytes
+        System.arraycopy(fileBytes, 0, payload, 22, fileBytes.size)
+
+        // Standard IEEE CRC-32 appended as u32 LITTLE-ENDIAN (<I)
+        val crc32 = java.util.zip.CRC32().apply { update(payload) }.value
+        val stream = ByteArray(payloadLen + 4)
+        System.arraycopy(payload, 0, stream, 0, payloadLen)
+        stream[payloadLen] = (crc32 and 0xFFL).toByte()
+        stream[payloadLen + 1] = ((crc32 ushr 8) and 0xFFL).toByte()
+        stream[payloadLen + 2] = ((crc32 ushr 16) and 0xFFL).toByte()
+        stream[payloadLen + 3] = ((crc32 ushr 24) and 0xFFL).toByte()
+
+        val maxSliceData = (sliceSize - 4).coerceAtLeast(64)
+        val totalSlices = (stream.size + maxSliceData - 1) / maxSliceData
+        val result = ArrayList<ByteArray>(totalSlices)
+        var offset = 0
+        var idx1Based = 1
+        while (offset < stream.size) {
+            val end = minOf(offset + maxSliceData, stream.size)
+            val dataLen = end - offset
+            val sliceBody = ByteArray(4 + dataLen)
+            // <HH: totalSlices (u16 LE), 1-based slice index (u16 LE)
+            sliceBody[0] = (totalSlices and 0xFF).toByte()
+            sliceBody[1] = ((totalSlices ushr 8) and 0xFF).toByte()
+            sliceBody[2] = (idx1Based and 0xFF).toByte()
+            sliceBody[3] = ((idx1Based ushr 8) and 0xFF).toByte()
+            System.arraycopy(stream, offset, sliceBody, 4, dataLen)
+            result += sliceBody
+            offset = end
+            idx1Based++
+        }
+        return result
     }
 
     /**

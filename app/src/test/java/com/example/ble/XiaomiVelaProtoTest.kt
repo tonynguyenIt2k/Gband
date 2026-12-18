@@ -324,16 +324,54 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.3.0\""))
+        assertTrue(manifestText.contains("\"1.4.0\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
         assertTrue("manifest.json must not declare restricted system.brightness feature", !manifestText.contains("system.brightness"))
 
+        val indexUxText = File(projectDir, "pages/index/index.ux").readText(Charsets.UTF_8)
+        assertTrue("Watch HUD must render dark map route stem", indexUxText.contains("route-stem"))
+        assertTrue("Watch HUD must render GPS puck", indexUxText.contains("/common/gps_puck.png"))
+        assertTrue("Watch HUD must render red-ring speed badge", indexUxText.contains("speed-badge"))
+        assertTrue("Watch HUD must accept both m and maneuver JSON keys", indexUxText.contains("payload.m || payload.maneuver"))
+
         val commonDir = File(projectDir, "common")
         val pngFiles = commonDir.listFiles { f -> f.extension.equals("png", ignoreCase = true) }?.toList().orEmpty()
-        assertEquals("All 9 watch icons (logo + 8 arrows) must be present", 9, pngFiles.size)
+        assertEquals("All 10 watch icons (logo + gps_puck + 8 arrows) must be present", 10, pngFiles.size)
         val totalPngBytes = pngFiles.sumOf { it.length() }
         assertTrue("All watch PNG assets combined must stay under 3000 bytes (was $totalPngBytes B)", totalPngBytes < 3_000L)
+    }
+
+    @Test
+    fun buildsInterconnectAndThirdPartyMessagePackets() {
+        val sampleJson = """{"type":"nav_frame","m":"LEFT","d":"20 m","r":"Đường Nguyễn Trung Trực"}"""
+        val payloadBytes = sampleJson.toByteArray(Charsets.UTF_8)
+
+        val misPacket = XiaomiVelaProto.buildInterconnectMessagePacket("com.aistudio.bandnav.mxbvkp", payloadBytes)
+        val misHeader = XiaomiVelaProto.inspectWearPacketHeader(misPacket)
+        assertNotNull(misHeader)
+        assertEquals(26, misHeader!!.first)
+        assertEquals(1, misHeader.second)
+
+        val misTop = XiaomiVelaProto.decodeProtoFieldsStrict(misPacket)!!
+        val misContainer = misTop.first { it.fieldNumber == 28 && it.wireType == 2 }.bytesValue
+        val misBody = XiaomiVelaProto.decodeProtoFieldsStrict(misContainer)!!.first { it.fieldNumber == 1 }.bytesValue
+        val misFields = XiaomiVelaProto.decodeProtoFieldsStrict(misBody)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", misFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(sampleJson, misFields.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
+
+        val appPacket = XiaomiVelaProto.buildThirdPartyAppMessagePacket("com.aistudio.bandnav.mxbvkp", payloadBytes)
+        val appHeader = XiaomiVelaProto.inspectWearPacketHeader(appPacket)
+        assertNotNull(appHeader)
+        assertEquals(20, appHeader!!.first)
+        assertEquals(4, appHeader.second)
+
+        val appTop = XiaomiVelaProto.decodeProtoFieldsStrict(appPacket)!!
+        val rpkMsg = appTop.first { it.fieldNumber == 22 && it.wireType == 2 }.bytesValue
+        val appMsg = XiaomiVelaProto.decodeProtoFieldsStrict(rpkMsg)!!.first { it.fieldNumber == 6 }.bytesValue
+        val appFields = XiaomiVelaProto.decodeProtoFieldsStrict(appMsg)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", appFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(sampleJson, appFields.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
     }
 }

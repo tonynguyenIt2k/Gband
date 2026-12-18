@@ -109,7 +109,9 @@ class BandNavRepository(private val appContext: Context) {
         val body: String,
         val subTitle: String,
         val authKey: String,
-        val targetMac: String
+        val targetMac: String,
+        val interconnectPackageId: String,
+        val interconnectJsonPayload: String
     )
 
     private var lastForwardedKey: String = ""
@@ -617,6 +619,8 @@ class BandNavRepository(private val appContext: Context) {
         var bleSent = false
         var mirrorSent = false
 
+        val targetPkgId = _bundledRpkInfo.value.packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }
+
         when (prefs.deliveryMode) {
             DeliveryMode.AUTO_HYBRID -> {
                 if (canPushVelaSpp) {
@@ -626,7 +630,9 @@ class BandNavRepository(private val appContext: Context) {
                             body = body,
                             subTitle = navSubTitle,
                             authKey = prefs.xiaomiAuthKey,
-                            targetMac = targetMac
+                            targetMac = targetMac,
+                            interconnectPackageId = targetPkgId,
+                            interconnectJsonPayload = frame.compactVelaJson
                         )
                     )
                 }
@@ -649,7 +655,9 @@ class BandNavRepository(private val appContext: Context) {
                             body = body,
                             subTitle = navSubTitle,
                             authKey = prefs.xiaomiAuthKey,
-                            targetMac = targetMac
+                            targetMac = targetMac,
+                            interconnectPackageId = targetPkgId,
+                            interconnectJsonPayload = frame.compactVelaJson
                         )
                     )
                 }
@@ -690,7 +698,9 @@ class BandNavRepository(private val appContext: Context) {
                         body = next.body,
                         subTitle = next.subTitle,
                         authKeyHex = next.authKey,
-                        targetMacAddress = next.targetMac
+                        targetMacAddress = next.targetMac,
+                        interconnectPackageId = next.interconnectPackageId,
+                        interconnectJsonPayload = next.interconnectJsonPayload
                     )
                 }
             } finally {

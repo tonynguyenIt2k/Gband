@@ -34,7 +34,7 @@ data class BundledRpkInfo(
     val fileName: String,
     val sizeBytes: Int,
     val available: Boolean,
-    val versionName: String = "1.3.0",
+    val versionName: String = "1.4.0",
     val versionCode: Int? = null,
     val packageId: String = "com.aistudio.bandnav.mxbvkp"
 ) {
@@ -97,7 +97,9 @@ class VelaQuickAppInstaller(
         body: String,
         subTitle: String = "",
         authKeyHex: String,
-        targetMacAddress: String? = null
+        targetMacAddress: String? = null,
+        interconnectPackageId: String? = null,
+        interconnectJsonPayload: String? = null
     ): Boolean {
         val currentInstall = _installState.value
         if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
@@ -121,7 +123,9 @@ class VelaQuickAppInstaller(
             title = title,
             body = body,
             subTitle = subTitle,
-            uid = uid
+            uid = uid,
+            interconnectPackageId = interconnectPackageId,
+            interconnectJsonPayload = interconnectJsonPayload
         )
     }
 

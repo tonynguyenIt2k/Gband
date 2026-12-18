@@ -30,6 +30,7 @@ data class RenderedBandFrame(
     val widthPx: Int,
     val heightPx: Int,
     val velaJsonPayload: String,
+    val compactVelaJson: String,
     val bleChunkCount: Int,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
@@ -227,9 +228,10 @@ object BandMapFrameRenderer {
         bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)
         val jpegBytes = out.toByteArray()
 
-        val json = JSONObject().apply {
+        val compactJson = JSONObject().apply {
             put("type", "nav_frame")
             put("m", maneuver.name)
+            put("maneuver", maneuver.name)
             put("glyph", maneuver.arrowGlyph)
             put("d", distanceText)
             put("r", streetText)
@@ -238,6 +240,9 @@ object BandMapFrameRenderer {
             put("dark", isDarkMap)
             put("lim", 50)
             put("vib", config.vibrationDistance.thresholdMeters > 0)
+        }.toString()
+
+        val json = JSONObject(compactJson).apply {
             put("w", w)
             put("h", h)
             put("img", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
@@ -251,6 +256,7 @@ object BandMapFrameRenderer {
             widthPx = w,
             heightPx = h,
             velaJsonPayload = json,
+            compactVelaJson = compactJson,
             bleChunkCount = chunks
         )
     }

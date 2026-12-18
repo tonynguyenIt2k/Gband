@@ -43,6 +43,7 @@ object XiaomiVelaProto {
     const val PACKET_TYPE_MASS = 17
     const val PACKET_TYPE_THIRDPARTY_APP = 20
     const val PACKET_TYPE_MASS_V2 = 22 // Vela-v5 / Band 9+ Mass Data Upload (container field 24)
+    const val PACKET_TYPE_INTERCONNECT = 26 // Vela-v5 MIS / QuickApp Interconnect (container field 28)
 
     const val NOTIFY_ID_ADD = 0     // WearPacket { type=7, id=0, notification(9) { notifyData(1) } }
     const val AUTH_ID_VERIFY = 26   // Step 1/2: PhoneNonce -> WatchNonce
@@ -52,6 +53,8 @@ object XiaomiVelaProto {
     const val RPK_SUBTYPE_LIST = 0    // Command { type=20, subtype=0 }
     const val RPK_SUBTYPE_INSTALL = 1 // Command { type=20, subtype=1, rpkMessage { rpkInfo } }
     const val RPK_SUBTYPE_DELETE = 3  // Command { type=20, subtype=3, rpkMessage { rpkDel } }
+    const val RPK_SUBTYPE_MESSAGE = 4 // Command { type=20, subtype=4, rpkMessage { appMsg } }
+    const val INTERCONNECT_ID_SEND = 1 // Command { type=26, subtype=1, mis(28) { msg(1) { pkg, data } } }
 
     const val MASS_DATA_TYPE_QUICK_APP = 64  // 0x40 (64 decimal): Verified Vela-v5 QuickApp (.rpk)
     const val MASS_DATA_TYPE_RPK_ALT = 0x64  // 0x64 (100 decimal): Alternate Vela-v5 dataUpload type
@@ -1156,6 +1159,40 @@ object XiaomiVelaProto {
         return encodeVarintField(1, PACKET_TYPE_NOTIFICATION.toLong()) +
             encodeVarintField(2, NOTIFY_ID_ADD.toLong()) +
             encodeBytesField(containerFieldNum, notificationContainer)
+    }
+
+    /**
+     * Builds a Vela-v5 Interconnect (`MIS`, `WearPacket { type=26, id=1, container(28) }`)
+     * message addressed to an installed QuickApp package (e.g. `com.aistudio.bandnav.mxbvkp`).
+     */
+    fun buildInterconnectMessagePacket(
+        packageId: String,
+        payloadBytes: ByteArray
+    ): ByteArray {
+        val msgBody = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes)
+        val interconnectContainer = encodeBytesField(1, msgBody)
+        val containerFieldNum = PACKET_TYPE_INTERCONNECT + 2 // 28
+        return encodeVarintField(1, PACKET_TYPE_INTERCONNECT.toLong()) +
+            encodeVarintField(2, INTERCONNECT_ID_SEND.toLong()) +
+            encodeBytesField(containerFieldNum, interconnectContainer)
+    }
+
+    /**
+     * Builds a Vela-v5 ThirdPartyApp (`WearPacket { type=20, id=4, rpkMessage(22) }`)
+     * JSON/binary message envelope addressed to a QuickApp package on Xiaomi Smart Band 11.
+     */
+    fun buildThirdPartyAppMessagePacket(
+        packageId: String,
+        payloadBytes: ByteArray
+    ): ByteArray {
+        val appMsg = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes)
+        val rpkMessage = encodeBytesField(6, appMsg)
+        val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+            encodeVarintField(2, RPK_SUBTYPE_MESSAGE.toLong()) +
+            encodeBytesField(containerFieldNum, rpkMessage)
     }
 
     data class RpkInstallResultInfo(

@@ -106,10 +106,89 @@ class MiBandSppTransport(
         current?.closeQuietly()
     }
 
+    private data class PbSendOutcome(
+        val acked: Boolean,
+        val socketDied: Boolean,
+        val watchReplyInfo: String? = null
+    )
+
+    private fun sendEncryptedPbPacket(
+        active: AuthenticatedSppSession,
+        plaintextProto: ByteArray,
+        label: String,
+        expectedReplyType: Int? = null,
+        waitTimeoutMs: Long = 1_500L
+    ): PbSendOutcome {
+        val seq = active.txSeq++
+        val encCtr = active.txEncCounter++
+        val encPayload = XiaomiVelaProto.encryptDataPayload(
+            mode = active.activeCipherMode,
+            sessionKeys = active.sessionKeys,
+            plaintext = plaintextProto,
+            counter = encCtr
+        )
+        val frame = XiaomiVelaProto.buildDataFrame(
+            seq = seq,
+            channel = XiaomiVelaProto.CHANNEL_PB,
+            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+            payload = encPayload
+        )
+        safeWriteFrame(active.socket, active.out, frame, "$label(seq=$seq)")
+
+        var acked = false
+        var socketDied = false
+        var replyInfo: String? = null
+        val deadline = System.currentTimeMillis() + waitTimeoutMs
+        while (System.currentTimeMillis() < deadline && !acked) {
+            val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(40L)
+            when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, rem)) {
+                is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                    socketDied = true
+                    break
+                }
+                XiaomiVelaProto.FrameReadResult.Timeout -> break
+                is XiaomiVelaProto.FrameReadResult.Frame -> {
+                    val f = res.frame
+                    if (f.type == XiaomiVelaProto.FRAME_ACK && f.seq == (seq and 0xFF)) {
+                        acked = true
+                    } else if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                        safeWriteFrame(active.socket, active.out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(WatchData)")
+                        val rawPayload = f.body.copyOfRange(2, f.body.size)
+                        val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                        if (active.seenRxSignatures.add(sig)) {
+                            val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                opcode = f.body[1],
+                                rawPayload = rawPayload,
+                                frameSeq = f.seq,
+                                sessionKeys = active.sessionKeys,
+                                lockedMode = active.lockedCipherMode,
+                                expectedCounter = active.rxEncCounter
+                            )
+                            if (dec.verified) {
+                                active.rxEncCounter = maxOf(active.rxEncCounter + 1, dec.counterUsed + 1)
+                                if (dec.mode != null && active.lockedCipherMode == null) {
+                                    active.lockedCipherMode = dec.mode
+                                    active.activeCipherMode = dec.mode
+                                }
+                                if (expectedReplyType != null && dec.packetType == expectedReplyType) {
+                                    acked = true
+                                    replyInfo = "type=${dec.packetType},id=${dec.packetId}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return PbSendOutcome(acked = acked, socketDied = socketDied, watchReplyInfo = replyInfo)
+    }
+
     /**
-     * Pushes a turn-by-turn navigation alert directly to Xiaomi Smart Band 11 over the verified
-     * encrypted Vela-v5 SPP channel (`WearPacket { type=7 NOTIFICATION, id=0 ADD_NOTIFY }`),
-     * reusing the authenticated RFCOMM socket across consecutive turns for instant delivery.
+     * Pushes a turn-by-turn navigation update directly to Xiaomi Smart Band 11 over the verified
+     * encrypted Vela-v5 SPP channel:
+     * 1. Direct watch notification (`WearPacket { type=7 NOTIFICATION, id=0 }`) for instant watchface pop-up + vibration
+     * 2. Compact JSON `nav_frame` Interconnect payload (`type=26` / `type=20 sub=4`) addressed to `BandNav 11` QuickApp
+     *    so the open full-screen map HUD on Band 11 updates live in real time.
      */
     @SuppressLint("MissingPermission")
     suspend fun sendNavigationAlertOverSpp(
@@ -118,7 +197,9 @@ class MiBandSppTransport(
         title: String,
         body: String,
         subTitle: String = "",
-        uid: Int = 1001
+        uid: Int = 1001,
+        interconnectPackageId: String? = null,
+        interconnectJsonPayload: String? = null
     ): Boolean = sppMutex.withLock {
         withContext(Dispatchers.IO) {
             val notifProto = XiaomiVelaProto.buildDirectNotificationPacket(
@@ -127,6 +208,8 @@ class MiBandSppTransport(
                 subTitle = subTitle,
                 uid = uid
             )
+            val targetPkg = interconnectPackageId?.takeIf { it.isNotBlank() } ?: "com.aistudio.bandnav.mxbvkp"
+            val jsonBytes = interconnectJsonPayload?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
 
             for (attempt in 1..2) {
                 var session = liveNavSession
@@ -155,76 +238,56 @@ class MiBandSppTransport(
 
                 val active = session ?: return@withContext false
                 val sentOk = try {
-                    val seq = active.txSeq++
-                    val encCtr = active.txEncCounter++
-                    val encPayload = XiaomiVelaProto.encryptDataPayload(
-                        mode = active.activeCipherMode,
-                        sessionKeys = active.sessionKeys,
-                        plaintext = notifProto,
-                        counter = encCtr
+                    val notifOutcome = sendEncryptedPbPacket(
+                        active = active,
+                        plaintextProto = notifProto,
+                        label = "NavNotify",
+                        expectedReplyType = XiaomiVelaProto.PACKET_TYPE_NOTIFICATION,
+                        waitTimeoutMs = 1_600L
                     )
-                    val frame = XiaomiVelaProto.buildDataFrame(
-                        seq = seq,
-                        channel = XiaomiVelaProto.CHANNEL_PB,
-                        opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
-                        payload = encPayload
-                    )
-                    safeWriteFrame(active.socket, active.out, frame, "NavNotify(seq=$seq)")
 
-                    var acked = false
-                    var socketDied = false
-                    val deadline = System.currentTimeMillis() + 1_800L
-                    while (System.currentTimeMillis() < deadline && !acked) {
-                        val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(50L)
-                        when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, rem)) {
-                            is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
-                                socketDied = true
-                                break
-                            }
-                            XiaomiVelaProto.FrameReadResult.Timeout -> break
-                            is XiaomiVelaProto.FrameReadResult.Frame -> {
-                                val f = res.frame
-                                if (f.type == XiaomiVelaProto.FRAME_ACK && f.seq == (seq and 0xFF)) {
-                                    acked = true
-                                } else if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
-                                    safeWriteFrame(active.socket, active.out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(NavWatchData)")
-                                    val rawPayload = f.body.copyOfRange(2, f.body.size)
-                                    val sig = "${f.seq}:${rawPayload.contentHashCode()}"
-                                    if (active.seenRxSignatures.add(sig)) {
-                                        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
-                                            opcode = f.body[1],
-                                            rawPayload = rawPayload,
-                                            frameSeq = f.seq,
-                                            sessionKeys = active.sessionKeys,
-                                            lockedMode = active.lockedCipherMode,
-                                            expectedCounter = active.rxEncCounter
-                                        )
-                                        if (dec.verified) {
-                                            active.rxEncCounter = maxOf(active.rxEncCounter + 1, dec.counterUsed + 1)
-                                            if (dec.mode != null && active.lockedCipherMode == null) {
-                                                active.lockedCipherMode = dec.mode
-                                                active.activeCipherMode = dec.mode
-                                            }
-                                            if (dec.packetType == XiaomiVelaProto.PACKET_TYPE_NOTIFICATION) {
-                                                acked = true
-                                            }
-                                        }
-                                    }
+                    if (notifOutcome.socketDied) {
+                        closeLiveNavSession()
+                        false
+                    } else {
+                        // Also push compact JSON nav_frame to the BandNav 11 watch QuickApp over the same live socket
+                        var quickAppAcked = false
+                        if (jsonBytes != null && active.isAlive()) {
+                            val misProto = XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)
+                            val misOut = sendEncryptedPbPacket(
+                                active = active,
+                                plaintextProto = misProto,
+                                label = "NavMIS",
+                                expectedReplyType = XiaomiVelaProto.PACKET_TYPE_INTERCONNECT,
+                                waitTimeoutMs = 600L
+                            )
+                            if (misOut.socketDied) {
+                                closeLiveNavSession()
+                            } else {
+                                if (misOut.acked) quickAppAcked = true
+                                val appProto = XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes)
+                                val appOut = sendEncryptedPbPacket(
+                                    active = active,
+                                    plaintextProto = appProto,
+                                    label = "NavQAIC",
+                                    expectedReplyType = XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP,
+                                    waitTimeoutMs = 600L
+                                )
+                                if (appOut.socketDied) {
+                                    closeLiveNavSession()
+                                } else if (appOut.acked) {
+                                    quickAppAcked = true
                                 }
                             }
                         }
-                    }
 
-                    if (socketDied) {
-                        closeLiveNavSession()
-                        false
-                    } else if (acked) {
                         val suffix = if (reused) " (kênh sẵn)" else " (${active.transportLabel})"
-                        onLog("Vela NAV", "Đã đẩy chỉ dẫn trực tiếp lên đồng hồ$suffix: $title — $body", true)
-                        true
-                    } else {
-                        // Frame was written without socket error, keep session open only if alive
-                        onLog("Vela NAV", "Đã gửi gói chỉ dẫn qua SPP ($title), chờ đồng hồ hiển thị", true)
+                        val appSuffix = if (quickAppAcked) " + đồng bộ HUD app" else ""
+                        if (notifOutcome.acked) {
+                            onLog("Vela NAV", "Đã đẩy chỉ dẫn trực tiếp$suffix$appSuffix: $title — $body", true)
+                        } else {
+                            onLog("Vela NAV", "Đã gửi gói chỉ dẫn qua SPP$appSuffix ($title), chờ đồng hồ hiển thị", true)
+                        }
                         true
                     }
                 } catch (e: IOException) {

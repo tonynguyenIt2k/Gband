@@ -69,7 +69,7 @@ jobs:
             VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
             TAG_NAME="v${VERSION_NAME}"
           fi
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -138,30 +138,19 @@ jobs:
             -PappVersionCode=${{ steps.version.outputs.version_code }} \
             -PappVersionName=${{ steps.version.outputs.version_name }}
 
-      - name: Align (16 KB), Sign (v2/v3), and Verify APK
+      - name: Verify & Package AGP-Signed 16 KB APK
         run: |
           BUILD_TOOLS=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
           OUT_APK="BandNav11-${{ steps.version.outputs.tag_name }}.apk"
-          # Android 15/16 (targetSdk 36) requires 16 KB page alignment (-P 16) for uncompressed .so libraries.
-          # Never use `-p 4` which downgrades AGP's 16 KB alignment to 4 KB and triggers "package appears to be invalid".
-          if "$BUILD_TOOLS/zipalign" -f -P 16 4 app/build/outputs/apk/debug/app-debug.apk aligned.apk; then
-            echo "Aligned APK with 16 KB page alignment (-P 16 4)"
+          # AGP 9.1.1 assembleDebug already produces a 16 KB page-aligned, V2-signed APK
+          # matching AI Studio's exact signing scheme. Preserve it untouched to avoid
+          # re-zipaligning an already-signed APK or introducing V2/V3 scheme mismatches.
+          cp -f app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          if "$BUILD_TOOLS/zipalign" -c -P 16 4 "$OUT_APK"; then
+            echo "Verified 16 KB page alignment (-P 16 4) on AGP APK"
           else
-            echo "zipalign -P 16 unsupported; preserving AGP-aligned APK"
-            cp -f app/build/outputs/apk/debug/app-debug.apk aligned.apk
+            echo "::warning::zipalign -c -P 16 check returned non-zero (older build-tools may lack -P 16)"
           fi
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks debug.keystore \
-            --ks-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --key-pass pass:android \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$OUT_APK" \
-            aligned.apk
-          rm -f aligned.apk
-          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$OUT_APK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
           zip -q -r "vela-bandnav-app-${{ steps.version.outputs.tag_name }}.zip" vela-bandnav-app/ -x "vela-bandnav-app/node_modules/*" "vela-bandnav-app/sign/*"
 

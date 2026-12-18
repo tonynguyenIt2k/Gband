@@ -98,6 +98,45 @@ class XiaomiVelaProtoTest {
     }
 
     @Test
+    fun buildsSingleContinuousVelaV5MassStreamForLarge35KbRpk() {
+        val fileBytes = ByteArray(35_365) { ((it * 131 + 19) and 0xFF).toByte() }
+        val md5 = MessageDigest.getInstance("MD5").digest(fileBytes)
+        val slices = XiaomiVelaProto.buildVelaMassSlices(md5Bytes = md5, fileBytes = fileBytes, sliceSize = 884)
+
+        // Single continuous stream = 2 + 16 + 4 + 35365 + 4 = 35391 bytes -> ceil(35391 / 880) = 41 slices
+        assertEquals(41, slices.size)
+
+        val reassembled = java.io.ByteArrayOutputStream()
+        slices.forEachIndexed { idx, slice ->
+            assertTrue(slice.size in 5..884)
+            val total = (slice[0].toInt() and 0xFF) or ((slice[1].toInt() and 0xFF) shl 8)
+            val oneBased = (slice[2].toInt() and 0xFF) or ((slice[3].toInt() and 0xFF) shl 8)
+            assertEquals(41, total)
+            assertEquals(idx + 1, oneBased)
+            reassembled.write(slice, 4, slice.size - 4)
+        }
+
+        val stream = reassembled.toByteArray()
+        assertEquals(35_391, stream.size)
+        assertEquals(0x00.toByte(), stream[0])
+        assertEquals(0x64.toByte(), stream[1])
+        assertArrayEquals(md5, stream.copyOfRange(2, 18))
+        val encodedLen = (stream[18].toInt() and 0xFF) or
+            ((stream[19].toInt() and 0xFF) shl 8) or
+            ((stream[20].toInt() and 0xFF) shl 16) or
+            ((stream[21].toInt() and 0xFF) shl 24)
+        assertEquals(35_365, encodedLen)
+        assertArrayEquals(fileBytes, stream.copyOfRange(22, 22 + 35_365))
+
+        val expectedCrc = CRC32().apply { update(stream, 0, 22 + 35_365) }.value
+        val actualCrc = (stream[stream.size - 4].toLong() and 0xFFL) or
+            ((stream[stream.size - 3].toLong() and 0xFFL) shl 8) or
+            ((stream[stream.size - 2].toLong() and 0xFFL) shl 16) or
+            ((stream[stream.size - 1].toLong() and 0xFFL) shl 24)
+        assertEquals(expectedCrc, actualCrc)
+    }
+
+    @Test
     fun buildsAndParsesRpkListResponse() {
         val req = XiaomiVelaProto.buildRpkListRequestPacket()
         // WearPacket { type(1)=20 (08 14), subtype(2)=0 (10 00) }

@@ -315,7 +315,7 @@ class XiaomiVelaProtoTest {
     }
 
     @Test
-    fun velaBandNavProjectHasCleanManifestAndCompactAssetsUnder3Kb() {
+    fun velaBandNavProjectHasCleanManifestSafeEs5AndCompactAssets() {
         val projectDir = listOf(
             File("../vela-bandnav-app/src"),
             File("vela-bandnav-app/src")
@@ -324,23 +324,27 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.4.0\""))
+        assertTrue(manifestText.contains("\"1.4.1\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
         assertTrue("manifest.json must not declare restricted system.brightness feature", !manifestText.contains("system.brightness"))
 
         val indexUxText = File(projectDir, "pages/index/index.ux").readText(Charsets.UTF_8)
-        assertTrue("Watch HUD must render dark map route stem", indexUxText.contains("route-stem"))
-        assertTrue("Watch HUD must render GPS puck", indexUxText.contains("/common/gps_puck.png"))
+        assertTrue("index.ux must NOT import undeclared @system.app (causes black screen)", !indexUxText.contains("@system.app"))
+        assertTrue("index.ux must NOT use ES2017 padStart (crashes JerryScript oninit)", !indexUxText.contains("padStart"))
+        assertTrue("index.ux must avoid brittle position: absolute", !indexUxText.contains("position: absolute"))
+        assertTrue("index.ux must avoid rgba() on compact Vela LVGL", !indexUxText.contains("rgba("))
+        assertTrue("Watch HUD must render map_bg.png", indexUxText.contains("/common/map_bg.png"))
+        assertTrue("Watch HUD must render route_left.png", indexUxText.contains("/common/route_left.png"))
         assertTrue("Watch HUD must render red-ring speed badge", indexUxText.contains("speed-badge"))
         assertTrue("Watch HUD must accept both m and maneuver JSON keys", indexUxText.contains("payload.m || payload.maneuver"))
 
         val commonDir = File(projectDir, "common")
         val pngFiles = commonDir.listFiles { f -> f.extension.equals("png", ignoreCase = true) }?.toList().orEmpty()
-        assertEquals("All 10 watch icons (logo + gps_puck + 8 arrows) must be present", 10, pngFiles.size)
+        assertEquals("All 16 watch assets (logo + map_bg + 6 routes + 8 arrows) must be present", 16, pngFiles.size)
         val totalPngBytes = pngFiles.sumOf { it.length() }
-        assertTrue("All watch PNG assets combined must stay under 3000 bytes (was $totalPngBytes B)", totalPngBytes < 3_000L)
+        assertTrue("All watch PNG assets combined must stay under 7500 bytes for <11KB RPK (was $totalPngBytes B)", totalPngBytes < 7_500L)
     }
 
     @Test

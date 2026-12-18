@@ -34,7 +34,7 @@ data class BundledRpkInfo(
     val fileName: String,
     val sizeBytes: Int,
     val available: Boolean,
-    val versionName: String = "1.4.0",
+    val versionName: String = "1.4.1",
     val versionCode: Int? = null,
     val packageId: String = "com.aistudio.bandnav.mxbvkp"
 ) {

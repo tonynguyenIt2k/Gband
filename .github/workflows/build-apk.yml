@@ -138,7 +138,11 @@ jobs:
               if "system.app" in manifest or "system.brightness" in manifest:
                   print("manifest.json contains restricted Band 11 features!", file=sys.stderr)
                   sys.exit(1)
-              print("Verified compiled Vela QuickApp structure & clean manifest.json OK")
+              index_js = z.read("pages/index/index.js").decode("utf-8", errors="ignore")
+              if "system.app" in index_js or "padStart" in index_js:
+                  print("pages/index/index.js contains undeclared system.app or unsupported padStart!", file=sys.stderr)
+                  sys.exit(1)
+              print("Verified compiled Vela QuickApp structure, ES5 safety & clean manifest.json OK")
           '
           elif [ -s app/src/main/assets/bandnav11.rpk ]; then
             echo "::warning::aiot-toolkit compile did not produce dist/*.rpk; preserving committed signed bandnav11.rpk"

@@ -1,93 +1,42 @@
 <template>
-  <stack class="root" @swipe="onSwipe" @click="onTapMap">
-    <!-- Optional full-screen JPEG map frame when streamed from BandNav 11 Android -->
-    <image
-      if="{{ frameSrc }}"
-      class="map-frame"
-      src="{{ frameSrc }}"
-    ></image>
+  <div class="page" onclick="onTapMap">
+    <stack class="stage">
+      <image class="bg-map" src="/common/map_bg.png"></image>
 
-    <!-- Native AMOLED Dark Map Navigation HUD for Xiaomi Smart Band 11 (212x520) -->
-    <stack else class="{{ isDark ? 'map-canvas' : 'map-canvas-light' }}">
-      <!-- City blocks -->
-      <div class="{{ isDark ? 'block-tl' : 'block-tl-light' }}"></div>
-      <div class="{{ isDark ? 'block-bl' : 'block-bl-light' }}"></div>
-      <div class="{{ isDark ? 'block-tr' : 'block-tr-light' }}"></div>
-
-      <!-- Road network -->
-      <div class="{{ isDark ? 'road-side-v' : 'road-side-v-light' }}"></div>
-      <div class="{{ isDark ? 'road-side-h' : 'road-side-h-light' }}"></div>
-      <div class="{{ isDark ? 'road-main-h' : 'road-main-h-light' }}"></div>
-      <div class="{{ isDark ? 'road-main-v' : 'road-main-v-light' }}"></div>
-
-      <!-- Active Google-Maps-Blue Route (always-on approach stem + dynamic turn arm) -->
-      <div class="route-stem"></div>
-
-      <!-- Left turn geometry -->
-      <div if="{{ turnDir === 'left' }}" class="route-arm-left"></div>
-      <div if="{{ turnDir === 'left' }}" class="route-joint"></div>
-      <image if="{{ turnDir === 'left' }}" class="route-head-left" src="/common/arrow_left.png"></image>
-
-      <!-- Right turn geometry -->
-      <div if="{{ turnDir === 'right' }}" class="route-arm-right"></div>
-      <div if="{{ turnDir === 'right' }}" class="route-joint"></div>
-      <image if="{{ turnDir === 'right' }}" class="route-head-right" src="/common/arrow_right.png"></image>
-
-      <!-- Straight route geometry -->
-      <div if="{{ turnDir === 'straight' }}" class="route-arm-straight"></div>
-      <div if="{{ turnDir === 'straight' }}" class="route-joint"></div>
-      <image if="{{ turnDir === 'straight' }}" class="route-head-straight" src="/common/arrow_straight.png"></image>
-
-      <!-- Roundabout geometry -->
-      <div if="{{ turnDir === 'roundabout' }}" class="route-roundabout-outer"></div>
-      <div if="{{ turnDir === 'roundabout' }}" class="{{ isDark ? 'route-roundabout-inner' : 'route-roundabout-inner-light' }}"></div>
-      <image if="{{ turnDir === 'roundabout' }}" class="route-head-roundabout" src="/common/arrow_roundabout.png"></image>
-
-      <!-- U-turn geometry -->
-      <div if="{{ turnDir === 'uturn' }}" class="route-arm-uturn-top"></div>
-      <div if="{{ turnDir === 'uturn' }}" class="route-arm-uturn-down"></div>
-      <div if="{{ turnDir === 'uturn' }}" class="route-joint-uturn"></div>
-      <image if="{{ turnDir === 'uturn' }}" class="route-head-uturn" src="/common/arrow_uturn.png"></image>
-
-      <!-- Arrived destination pin -->
-      <div if="{{ turnDir === 'arrived' }}" class="route-arrived-pin"></div>
-      <image if="{{ turnDir === 'arrived' }}" class="route-head-arrived" src="/common/arrow_arrived.png"></image>
-
-      <!-- Centered GPS white circular puck with vivid blue chevron -->
-      <image class="gps-puck" src="/common/gps_puck.png"></image>
-
-      <!-- Top clock -->
-      <div class="clock-wrap">
-        <text class="{{ isDark ? 'clock-text' : 'clock-text-dark' }}">{{ clock }}</text>
+      <div class="route-wrap">
+        <image class="route-img" src="{{ routeImg }}"></image>
       </div>
 
-      <!-- Upper-left circular red-bordered speed limit badge -->
-      <div class="speed-badge">
-        <text class="speed-text">{{ speedLimit }}</text>
-      </div>
-
-      <!-- Bottom AMOLED black vignette + turn arrow + distance + Vietnamese street name -->
-      <div class="bottom-fade-1"></div>
-      <div class="bottom-fade-2"></div>
-
-      <div class="bottom-hud">
-        <div class="turn-row">
-          <image class="turn-arrow" src="{{ arrowIcon }}"></image>
-          <text class="distance-text">{{ distance }}</text>
+      <div class="hud-layer">
+        <div class="top-group">
+          <text class="clock-text">{{ clock }}</text>
+          <div class="speed-row">
+            <div class="speed-badge">
+              <text class="speed-text">{{ speedLimit }}</text>
+            </div>
+          </div>
         </div>
-        <text class="road-text">{{ road }}</text>
-        <text class="{{ isLiveNav ? 'status-live' : 'status-idle' }}">{{ statusLine }}</text>
+
+        <div class="bottom-group">
+          <div class="turn-row">
+            <image class="turn-arrow" src="{{ arrowIcon }}"></image>
+            <text class="distance-text">{{ distance }}</text>
+          </div>
+          <text class="road-text">{{ road }}</text>
+          <text class="{{ isLiveNav ? 'status-live' : 'status-idle' }}">{{ statusLine }}</text>
+        </div>
       </div>
+
+      <image if="{{ hasFrame }}" class="bg-map" src="{{ frameSrc }}"></image>
     </stack>
-  </stack>
+  </div>
 </template>
 
 <script>
 import interconnect from '@system.interconnect'
 import vibrator from '@system.vibrator'
-import app from '@system.app'
 
-const DEMO_STEPS = [
+var DEMO_STEPS = [
   { m: 'LEFT', d: '20 m', r: 'Đường Nguyễn Trung Trực', lim: '50' },
   { m: 'RIGHT', d: '120 m', r: 'Đường Lê Lợi', lim: '50' },
   { m: 'STRAIGHT', d: '450 m', r: 'Đường Hai Bà Trưng', lim: '60' },
@@ -101,120 +50,149 @@ export default {
     clockTimer: null,
     isConnected: false,
     isLiveNav: false,
-    isDark: true,
+    hasFrame: false,
     demoIndex: 0,
     clock: '00:00',
     speedLimit: '50',
-    turnDir: 'left',
+    routeImg: '/common/route_left.png',
     arrowIcon: '/common/arrow_left.png',
     distance: '20 m',
     road: 'Đường Nguyễn Trung Trực',
-    statusLine: 'Chờ chỉ đường • Chạm thử',
+    statusLine: 'Chạm đổi hướng thử',
     frameSrc: ''
   },
 
-  onInit() {
-    this.updateLocalClock()
-    this.clockTimer = setInterval(() => {
-      this.updateLocalClock()
-    }, 15000)
-    this.initInterconnect()
-  },
-
-  onDestroy() {
-    if (this.clockTimer) {
-      clearInterval(this.clockTimer)
-      this.clockTimer = null
-    }
-  },
-
-  updateLocalClock() {
-    const now = new Date()
-    const hh = String(now.getHours()).padStart(2, '0')
-    const mm = String(now.getMinutes()).padStart(2, '0')
-    this.clock = `${hh}:${mm}`
-  },
-
-  initInterconnect() {
+  onInit: function () {
+    var self = this
+    self.updateLocalClock()
     try {
-      this.conn = interconnect.instance()
-      this.conn.getReadyState({
-        success: (data) => {
-          this.isConnected = !!(data && data.status === 1)
-          if (!this.isLiveNav) {
-            this.statusLine = this.isConnected ? 'Đã kết nối • Chờ dẫn đường' : 'Chờ chỉ đường • Chạm thử'
+      self.clockTimer = setInterval(function () {
+        self.updateLocalClock()
+      }, 15000)
+    } catch (e) {}
+    self.initInterconnect()
+  },
+
+  onDestroy: function () {
+    try {
+      if (this.clockTimer) {
+        clearInterval(this.clockTimer)
+        this.clockTimer = null
+      }
+    } catch (e) {}
+  },
+
+  updateLocalClock: function () {
+    try {
+      var now = new Date()
+      var h = now.getHours()
+      var m = now.getMinutes()
+      this.clock = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m
+    } catch (e) {}
+  },
+
+  initInterconnect: function () {
+    var self = this
+    try {
+      if (!interconnect || !interconnect.instance) return
+      self.conn = interconnect.instance()
+      if (!self.conn) return
+      if (self.conn.getReadyState) {
+        self.conn.getReadyState({
+          success: function (data) {
+            self.isConnected = !!(data && data.status === 1)
+            if (!self.isLiveNav && self.isConnected) {
+              self.statusLine = 'Đã kết nối • Chờ dẫn đường'
+            }
+          },
+          fail: function () {
+            self.isConnected = false
           }
-        },
-        fail: () => {
-          this.isConnected = false
-        }
-      })
-      this.conn.onopen = () => {
-        this.isConnected = true
-        if (!this.isLiveNav) {
-          this.statusLine = 'Đã kết nối • Chờ dẫn đường'
-        }
-        this.sendHelloPing()
+        })
       }
-      this.conn.onclose = () => {
-        this.isConnected = false
-        if (!this.isLiveNav) {
-          this.statusLine = 'Chờ chỉ đường • Chạm thử'
+      self.conn.onopen = function () {
+        self.isConnected = true
+        if (!self.isLiveNav) {
+          self.statusLine = 'Đã kết nối • Chờ dẫn đường'
+        }
+        self.sendHelloPing()
+      }
+      self.conn.onclose = function () {
+        self.isConnected = false
+        if (!self.isLiveNav) {
+          self.statusLine = 'Chạm đổi hướng thử'
         }
       }
-      this.conn.onerror = () => {
-        this.isConnected = false
+      self.conn.onerror = function () {
+        self.isConnected = false
       }
-      this.conn.onmessage = (event) => {
-        this.isConnected = true
-        if (event && event.data) {
-          this.handleIncomingPayload(event.data)
+      self.conn.onmessage = function (ev) {
+        self.isConnected = true
+        if (ev && ev.data) {
+          self.handleIncomingPayload(ev.data)
         }
       }
     } catch (e) {
-      this.isConnected = false
+      self.isConnected = false
     }
   },
 
-  sendHelloPing() {
-    if (!this.conn) return
+  sendHelloPing: function () {
     try {
-      this.conn.send({
-        data: { type: 'hello', app: 'bandnav11', v: '1.4.0' }
-      })
-    } catch (e) {
-      // Ignore send errors when disconnected
-    }
+      if (this.conn && this.conn.send) {
+        this.conn.send({
+          data: { type: 'hello', app: 'bandnav11', v: '1.4.1' }
+        })
+      }
+    } catch (e) {}
   },
 
-  onTapMap() {
+  vibrateShort: function () {
+    try {
+      if (vibrator && vibrator.vibrate) {
+        vibrator.vibrate({ mode: 'short' })
+      }
+    } catch (e) {}
+  },
+
+  onTapMap: function () {
     this.updateLocalClock()
     this.sendHelloPing()
-    // When no live phone route is active yet, tapping cycles real map turn previews
     if (!this.isLiveNav) {
       this.demoIndex = (this.demoIndex + 1) % DEMO_STEPS.length
-      const sample = DEMO_STEPS[this.demoIndex]
-      this.turnDir = this.resolveTurnDir(sample.m, '')
+      var sample = DEMO_STEPS[this.demoIndex]
+      this.routeImg = this.resolveRouteImg(sample.m, '')
       this.arrowIcon = this.resolveArrowIcon(sample.m, '')
       this.distance = sample.d
       this.road = sample.r
       this.speedLimit = sample.lim
-      this.statusLine = this.isConnected ? 'Đã kết nối • Chạm đổi thử' : 'Xem trước • Chờ điện thoại'
+      this.statusLine = this.isConnected ? 'Đã kết nối • Chạm đổi thử' : 'Xem trước • Chạm đổi thử'
+      this.vibrateShort()
     }
   },
 
-  resolveTurnDir(maneuver, glyph) {
-    const m = (maneuver || '').toUpperCase()
-    if (m === 'LEFT' || m === 'SHARP_LEFT' || m === 'SLIGHT_LEFT' || glyph === '↰' || glyph === '←' || glyph === '↖') return 'left'
-    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || m === 'SLIGHT_RIGHT' || glyph === '↱' || glyph === '→' || glyph === '↗') return 'right'
-    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') return 'uturn'
-    if (m === 'ROUNDABOUT' || glyph === '⟳') return 'roundabout'
-    if (m === 'ARRIVED' || glyph === '✓') return 'arrived'
-    return 'straight'
+  resolveRouteImg: function (maneuver, glyph) {
+    var m = (maneuver || '').toUpperCase()
+    if (m === 'LEFT' || m === 'SHARP_LEFT' || m === 'SLIGHT_LEFT' || glyph === '↰' || glyph === '←' || glyph === '↖') {
+      return '/common/route_left.png'
+    }
+    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || m === 'SLIGHT_RIGHT' || glyph === '↱' || glyph === '→' || glyph === '↗') {
+      return '/common/route_right.png'
+    }
+    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') {
+      return '/common/route_uturn.png'
+    }
+    if (m === 'ROUNDABOUT' || glyph === '⟳') {
+      return '/common/route_roundabout.png'
+    }
+    if (m === 'ARRIVED' || glyph === '✓') {
+      return '/common/route_arrived.png'
+    }
+    return '/common/route_straight.png'
   },
 
-  resolveArrowIcon(maneuver, glyph) {
-    const m = (maneuver || '').toUpperCase()
+  resolveArrowIcon: function (maneuver, glyph) {
+    var m = (maneuver || '').toUpperCase()
     if (m === 'LEFT' || m === 'SHARP_LEFT' || glyph === '↰' || glyph === '←') return '/common/arrow_left.png'
     if (m === 'RIGHT' || m === 'SHARP_RIGHT' || glyph === '↱' || glyph === '→') return '/common/arrow_right.png'
     if (m === 'SLIGHT_LEFT' || glyph === '↖') return '/common/arrow_slight_left.png'
@@ -225,433 +203,89 @@ export default {
     return '/common/arrow_straight.png'
   },
 
-  handleIncomingPayload(rawData) {
+  handleIncomingPayload: function (rawData) {
     try {
-      const payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData
+      var payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData
       if (!payload) return
       if (payload.type && payload.type !== 'nav_frame') return
 
-      const maneuverVal = payload.m || payload.maneuver || ''
-      const glyphVal = payload.glyph || ''
+      var maneuverVal = payload.m || payload.maneuver || ''
+      var glyphVal = payload.glyph || ''
 
       if (payload.clk) this.clock = String(payload.clk)
-      if (typeof payload.dark === 'boolean') this.isDark = payload.dark
       if (maneuverVal || glyphVal) {
-        this.turnDir = this.resolveTurnDir(maneuverVal, glyphVal)
+        this.routeImg = this.resolveRouteImg(maneuverVal, glyphVal)
         this.arrowIcon = this.resolveArrowIcon(maneuverVal, glyphVal)
       }
       if (payload.d) this.distance = String(payload.d)
       if (payload.r) this.road = String(payload.r)
       if (payload.lim) this.speedLimit = String(payload.lim)
       if (payload.img) {
-        this.frameSrc = `data:image/jpeg;base64,${payload.img}`
+        this.frameSrc = 'data:image/jpeg;base64,' + payload.img
+        this.hasFrame = true
       } else {
         this.frameSrc = ''
+        this.hasFrame = false
       }
 
       this.isLiveNav = true
-      this.statusLine = payload.eta ? `● Đang dẫn đường • ${payload.eta}` : '● Đang dẫn đường'
+      this.statusLine = payload.eta ? ('Đang dẫn đường • ' + payload.eta) : 'Đang dẫn đường'
 
       if (payload.vib) {
-        try {
-          vibrator.vibrate({ mode: 'short' })
-        } catch (e) {
-          // Ignore vibrator errors
-        }
+        this.vibrateShort()
       }
-    } catch (e) {
-      // Ignore malformed payloads
-    }
-  },
-
-  onSwipe(event) {
-    if (event && event.direction === 'right') {
-      try {
-        app.terminate()
-      } catch (e) {
-        // Ignore
-      }
-    }
+    } catch (e) {}
   }
 }
 </script>
 
 <style>
-.root {
+.page {
   width: 212px;
   height: 520px;
-  background-color: #000000;
+  background-color: #1d2025;
 }
 
-.map-frame {
+.stage {
+  width: 212px;
+  height: 520px;
+}
+
+.bg-map {
   width: 212px;
   height: 520px;
   object-fit: cover;
 }
 
-.map-canvas {
+.route-wrap {
   width: 212px;
   height: 520px;
-  background-color: #1d2025;
-}
-
-.map-canvas-light {
-  width: 212px;
-  height: 520px;
-  background-color: #f3f1ec;
-}
-
-/* Subtle city blocks matching dark AMOLED navigation map */
-.block-tl {
-  position: absolute;
-  left: 10px;
-  top: 66px;
-  width: 78px;
-  height: 112px;
-  border-radius: 8px;
-  background-color: #262a32;
-}
-
-.block-tl-light {
-  position: absolute;
-  left: 10px;
-  top: 66px;
-  width: 78px;
-  height: 112px;
-  border-radius: 8px;
-  background-color: #e5e2da;
-}
-
-.block-bl {
-  position: absolute;
-  left: 10px;
-  top: 278px;
-  width: 68px;
-  height: 74px;
-  border-radius: 8px;
-  background-color: #262a32;
-}
-
-.block-bl-light {
-  position: absolute;
-  left: 10px;
-  top: 278px;
-  width: 68px;
-  height: 74px;
-  border-radius: 8px;
-  background-color: #e5e2da;
-}
-
-.block-tr {
-  position: absolute;
-  left: 132px;
-  top: 74px;
-  width: 66px;
-  height: 82px;
-  border-radius: 8px;
-  background-color: #262a32;
-}
-
-.block-tr-light {
-  position: absolute;
-  left: 132px;
-  top: 74px;
-  width: 66px;
-  height: 82px;
-  border-radius: 8px;
-  background-color: #e5e2da;
-}
-
-/* Road network */
-.road-side-v {
-  position: absolute;
-  left: 168px;
-  top: 158px;
-  width: 12px;
-  height: 204px;
-  border-radius: 6px;
-  background-color: #4b515c;
-}
-
-.road-side-v-light {
-  position: absolute;
-  left: 168px;
-  top: 158px;
-  width: 12px;
-  height: 204px;
-  border-radius: 6px;
-  background-color: #ffffff;
-}
-
-.road-side-h {
-  position: absolute;
-  left: 100px;
-  top: 174px;
-  width: 78px;
-  height: 10px;
-  border-radius: 5px;
-  background-color: #4b515c;
-}
-
-.road-side-h-light {
-  position: absolute;
-  left: 100px;
-  top: 174px;
-  width: 78px;
-  height: 10px;
-  border-radius: 5px;
-  background-color: #ffffff;
-}
-
-.road-main-h {
-  position: absolute;
-  left: 0px;
-  top: 220px;
-  width: 212px;
-  height: 22px;
-  background-color: #5a616e;
-}
-
-.road-main-h-light {
-  position: absolute;
-  left: 0px;
-  top: 220px;
-  width: 212px;
-  height: 22px;
-  background-color: #ffffff;
-}
-
-.road-main-v {
-  position: absolute;
-  left: 99px;
-  top: 124px;
-  width: 22px;
-  height: 254px;
-  border-radius: 11px;
-  background-color: #5a616e;
-}
-
-.road-main-v-light {
-  position: absolute;
-  left: 99px;
-  top: 124px;
-  width: 22px;
-  height: 254px;
-  border-radius: 11px;
-  background-color: #ffffff;
-}
-
-/* Active vivid blue route (#2563EB) with crisp white outline */
-.route-stem {
-  position: absolute;
-  left: 97px;
-  top: 218px;
-  width: 26px;
-  height: 132px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-arm-left {
-  position: absolute;
-  left: -8px;
-  top: 218px;
-  width: 131px;
-  height: 26px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-arm-right {
-  position: absolute;
-  left: 97px;
-  top: 218px;
-  width: 123px;
-  height: 26px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-arm-straight {
-  position: absolute;
-  left: 97px;
-  top: 102px;
-  width: 26px;
-  height: 142px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-joint {
-  position: absolute;
-  left: 100px;
-  top: 221px;
-  width: 20px;
-  height: 28px;
-  background-color: #2563eb;
-}
-
-.route-head-left {
-  position: absolute;
-  left: 50px;
-  top: 212px;
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.route-head-right {
-  position: absolute;
-  left: 132px;
-  top: 212px;
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.route-head-straight {
-  position: absolute;
-  left: 91px;
-  top: 144px;
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.route-roundabout-outer {
-  position: absolute;
-  left: 74px;
-  top: 184px;
-  width: 72px;
-  height: 72px;
-  border-radius: 36px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-roundabout-inner {
-  position: absolute;
-  left: 92px;
-  top: 202px;
-  width: 36px;
-  height: 36px;
-  border-radius: 18px;
-  background-color: #1d2025;
-  border-width: 2px;
-  border-color: #ffffff;
-}
-
-.route-roundabout-inner-light {
-  position: absolute;
-  left: 92px;
-  top: 202px;
-  width: 36px;
-  height: 36px;
-  border-radius: 18px;
-  background-color: #f3f1ec;
-  border-width: 2px;
-  border-color: #ffffff;
-}
-
-.route-head-roundabout {
-  position: absolute;
-  left: 96px;
-  top: 206px;
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-}
-
-.route-arm-uturn-top {
-  position: absolute;
-  left: 56px;
-  top: 188px;
-  width: 67px;
-  height: 26px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-arm-uturn-down {
-  position: absolute;
-  left: 56px;
-  top: 188px;
-  width: 26px;
-  height: 94px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-joint-uturn {
-  position: absolute;
-  left: 59px;
-  top: 191px;
-  width: 61px;
-  height: 20px;
-  background-color: #2563eb;
-}
-
-.route-head-uturn {
-  position: absolute;
-  left: 50px;
-  top: 224px;
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.route-arrived-pin {
-  position: absolute;
-  left: 88px;
-  top: 196px;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
-  background-color: #16a34a;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-
-.route-head-arrived {
-  position: absolute;
-  left: 96px;
-  top: 204px;
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-}
-
-/* White circular GPS puck with blue chevron */
-.gps-puck {
-  position: absolute;
-  left: 87px;
-  top: 254px;
-  width: 46px;
-  height: 46px;
-  object-fit: contain;
-}
-
-/* Top centered clock */
-.clock-wrap {
-  position: absolute;
-  left: 0px;
-  top: 24px;
-  width: 212px;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
+  padding-top: 132px;
+}
+
+.route-img {
+  width: 212px;
+  height: 210px;
+  object-fit: contain;
+}
+
+.hud-layer {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 24px;
+  padding-bottom: 24px;
+}
+
+.top-group {
+  width: 212px;
+  flex-direction: column;
+  align-items: center;
 }
 
 .clock-text {
@@ -661,18 +295,16 @@ export default {
   text-align: center;
 }
 
-.clock-text-dark {
-  color: #111827;
-  font-size: 28px;
-  font-weight: bold;
-  text-align: center;
+.speed-row {
+  width: 212px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  padding-left: 22px;
+  margin-top: 18px;
 }
 
-/* Upper-left circular red-bordered speed limit sign */
 .speed-badge {
-  position: absolute;
-  left: 22px;
-  top: 82px;
   width: 56px;
   height: 56px;
   border-radius: 28px;
@@ -690,34 +322,12 @@ export default {
   text-align: center;
 }
 
-/* Bottom pure-black AMOLED vignette & navigation readout */
-.bottom-fade-1 {
-  position: absolute;
-  left: 0px;
-  top: 326px;
+.bottom-group {
   width: 212px;
-  height: 28px;
-  background-color: rgba(6, 8, 12, 0.58);
-}
-
-.bottom-fade-2 {
-  position: absolute;
-  left: 0px;
-  top: 354px;
-  width: 212px;
-  height: 166px;
-  background-color: #05070a;
-}
-
-.bottom-hud {
-  position: absolute;
-  left: 10px;
-  top: 356px;
-  width: 192px;
-  height: 146px;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
+  padding-left: 10px;
+  padding-right: 10px;
 }
 
 .turn-row {
@@ -740,7 +350,7 @@ export default {
 }
 
 .road-text {
-  width: 184px;
+  width: 192px;
   color: #f3f4f6;
   font-size: 18px;
   text-align: center;
@@ -753,14 +363,14 @@ export default {
   color: #4ade80;
   font-size: 12px;
   font-weight: bold;
-  margin-top: 8px;
   text-align: center;
+  margin-top: 6px;
 }
 
 .status-idle {
-  color: #64748b;
+  color: #94a3b8;
   font-size: 12px;
-  margin-top: 8px;
   text-align: center;
+  margin-top: 6px;
 }
 </style>

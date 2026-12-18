@@ -483,6 +483,12 @@ fun BandNavApp(
                                             snackbarHostState.showSnackbar("Đã gửi tín hiệu rung thử tới vòng tay")
                                         }
                                     },
+                                    onSendTestNavToWatch = {
+                                        viewModel.sendTestNavigationStep()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Đã đẩy chỉ dẫn thử qua SPP & Cầu nối lên đồng hồ")
+                                        }
+                                    },
                                     onInstallRpkToBand = viewModel::installRpkToBand,
                                     onPickCustomRpkFile = {
                                         pickCustomRpkLauncher.launch(

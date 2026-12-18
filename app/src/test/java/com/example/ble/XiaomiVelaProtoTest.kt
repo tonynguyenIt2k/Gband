@@ -253,4 +253,87 @@ class XiaomiVelaProtoTest {
         val rawLatin = String(bytes, Charsets.ISO_8859_1)
         assertTrue("RPK Sig Block 42 signature block missing", rawLatin.contains("RPK Sig Block 42"))
     }
+
+    @Test
+    fun extractsManifestMetadataFromBundledRpk() {
+        val rpkFile = listOf(
+            File("src/main/assets/bandnav11.rpk"),
+            File("app/src/main/assets/bandnav11.rpk")
+        ).firstOrNull { it.exists() }
+        assertNotNull(rpkFile)
+        val info = XiaomiVelaProto.extractRpkManifestInfo(rpkFile!!.readBytes())
+        assertEquals("com.aistudio.bandnav.vela", info.packageId)
+        assertEquals("BandNav 11", info.name)
+        assertEquals("1.2.1", info.versionName)
+        assertEquals(5, info.versionCode)
+    }
+
+    @Test
+    fun buildsRpkDeletePacketWithPackageIdAndSha() {
+        val sha = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+        val packet = XiaomiVelaProto.buildRpkDeleteRequestPacket(
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            shaBytes = sha
+        )
+        val header = XiaomiVelaProto.inspectWearPacketHeader(packet)
+        assertNotNull(header)
+        assertEquals(20, header!!.first)
+        assertEquals(3, header.second)
+
+        val top = XiaomiVelaProto.decodeProtoFieldsStrict(packet)!!
+        val rpkMsg = top.first { it.fieldNumber == 22 && it.wireType == 2 }.bytesValue
+        val rpkDel = XiaomiVelaProto.decodeProtoFieldsStrict(rpkMsg)!!.first { it.fieldNumber == 5 }.bytesValue
+        val rpkInfo = XiaomiVelaProto.decodeProtoFieldsStrict(rpkDel)!!.first { it.fieldNumber == 1 }.bytesValue
+        val infoFields = XiaomiVelaProto.decodeProtoFieldsStrict(rpkInfo)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", infoFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertArrayEquals(sha, infoFields.first { it.fieldNumber == 2 }.bytesValue)
+    }
+
+    @Test
+    fun buildsMultiBlockChunkedVelaMassForLarge35KbRpk() {
+        val fileBytes = ByteArray(35_365) { ((it * 73 + 11) and 0xFF).toByte() }
+        val md5 = MessageDigest.getInstance("MD5").digest(fileBytes)
+        val blocks = XiaomiVelaProto.buildVelaMassChunkedBlocks(
+            fullFileMd5 = md5,
+            fileBytes = fileBytes,
+            blockSize = 12_288,
+            sliceSize = 884
+        )
+        assertEquals(3, blocks.size)
+        assertEquals(0, blocks[0].startOffset)
+        assertEquals(12_288, blocks[0].byteLength)
+        assertEquals(12_288, blocks[1].startOffset)
+        assertEquals(12_288, blocks[1].byteLength)
+        assertEquals(24_576, blocks[2].startOffset)
+        assertEquals(10_789, blocks[2].byteLength)
+        assertEquals(fileBytes.size, blocks.sumOf { it.byteLength })
+        blocks.forEachIndexed { idx, blk ->
+            assertEquals(idx, blk.blockIndex)
+            assertEquals(3, blk.totalBlocks)
+            assertTrue(blk.slices.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun velaBandNavProjectHasCleanManifestAndCompactAssetsUnder3Kb() {
+        val projectDir = listOf(
+            File("../vela-bandnav-app/src"),
+            File("vela-bandnav-app/src")
+        ).firstOrNull { it.exists() }
+        assertNotNull("vela-bandnav-app/src must exist", projectDir)
+
+        val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
+        assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
+        assertTrue(manifestText.contains("\"1.3.0\""))
+        assertTrue(manifestText.contains("\"system.interconnect\""))
+        assertTrue(manifestText.contains("\"system.vibrator\""))
+        assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
+        assertTrue("manifest.json must not declare restricted system.brightness feature", !manifestText.contains("system.brightness"))
+
+        val commonDir = File(projectDir, "common")
+        val pngFiles = commonDir.listFiles { f -> f.extension.equals("png", ignoreCase = true) }?.toList().orEmpty()
+        assertEquals("All 9 watch icons (logo + 8 arrows) must be present", 9, pngFiles.size)
+        val totalPngBytes = pngFiles.sumOf { it.length() }
+        assertTrue("All watch PNG assets combined must stay under 3000 bytes (was $totalPngBytes B)", totalPngBytes < 3_000L)
+    }
 }

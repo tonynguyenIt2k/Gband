@@ -32,7 +32,6 @@
 <script>
 import interconnect from '@system.interconnect'
 import vibrator from '@system.vibrator'
-import brightness from '@system.brightness'
 import app from '@system.app'
 
 export default {
@@ -55,7 +54,6 @@ export default {
     this.clockTimer = setInterval(() => {
       this.updateLocalClock()
     }, 15000)
-    this.keepAwake(true)
     this.initInterconnect()
   },
 
@@ -64,7 +62,6 @@ export default {
       clearInterval(this.clockTimer)
       this.clockTimer = null
     }
-    this.keepAwake(false)
   },
 
   updateLocalClock() {
@@ -74,26 +71,13 @@ export default {
     this.clock = `${hh}:${mm}`
   },
 
-  keepAwake(enabled) {
-    try {
-      brightness.setKeepScreenOn({ keepScreenOn: enabled })
-    } catch (e) {
-      console.warn('KeepScreenOn unavailable', e)
-    }
-  },
-
   initInterconnect() {
     try {
       this.conn = interconnect.instance()
       this.conn.getReadyState({
         success: (data) => {
-          if (data && data.status === 1) {
-            this.isConnected = true
-            this.connStatus = 'Đã kết nối BandNav 11'
-          } else {
-            this.isConnected = false
-            this.connStatus = 'Chờ kết nối BandNav 11'
-          }
+          this.isConnected = !!(data && data.status === 1)
+          this.connStatus = this.isConnected ? 'Đã kết nối BandNav 11' : 'Chờ kết nối BandNav 11'
         },
         fail: () => {
           this.isConnected = false
@@ -124,45 +108,30 @@ export default {
 
   onTapRefresh() {
     this.updateLocalClock()
-    if (this.conn) {
-      try {
-        this.conn.getReadyState({
-          success: (data) => {
-            if (data && data.status === 1) {
-              this.isConnected = true
-              this.connStatus = 'Đã kết nối BandNav 11'
-            }
+    if (!this.conn) return
+    try {
+      this.conn.getReadyState({
+        success: (data) => {
+          if (data && data.status === 1) {
+            this.isConnected = true
+            this.connStatus = 'Đã kết nối BandNav 11'
           }
-        })
-      } catch (e) {
-        // Ignore
-      }
+        }
+      })
+    } catch (e) {
+      // Ignore
     }
   },
 
   resolveArrowIcon(maneuver, glyph) {
     const m = (maneuver || '').toUpperCase()
-    if (m === 'LEFT' || m === 'SHARP_LEFT' || glyph === '↰' || glyph === '←') {
-      return '/common/arrow_left.png'
-    }
-    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || glyph === '↱' || glyph === '→') {
-      return '/common/arrow_right.png'
-    }
-    if (m === 'SLIGHT_LEFT' || glyph === '↖') {
-      return '/common/arrow_slight_left.png'
-    }
-    if (m === 'SLIGHT_RIGHT' || glyph === '↗') {
-      return '/common/arrow_slight_right.png'
-    }
-    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') {
-      return '/common/arrow_uturn.png'
-    }
-    if (m === 'ROUNDABOUT' || glyph === '⟳') {
-      return '/common/arrow_roundabout.png'
-    }
-    if (m === 'ARRIVED' || glyph === '✓') {
-      return '/common/arrow_arrived.png'
-    }
+    if (m === 'LEFT' || m === 'SHARP_LEFT' || glyph === '↰' || glyph === '←') return '/common/arrow_left.png'
+    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || glyph === '↱' || glyph === '→') return '/common/arrow_right.png'
+    if (m === 'SLIGHT_LEFT' || glyph === '↖') return '/common/arrow_slight_left.png'
+    if (m === 'SLIGHT_RIGHT' || glyph === '↗') return '/common/arrow_slight_right.png'
+    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') return '/common/arrow_uturn.png'
+    if (m === 'ROUNDABOUT' || glyph === '⟳') return '/common/arrow_roundabout.png'
+    if (m === 'ARRIVED' || glyph === '✓') return '/common/arrow_arrived.png'
     return '/common/arrow_straight.png'
   },
 
@@ -183,16 +152,24 @@ export default {
       this.connStatus = payload.eta ? `Đang dẫn đường • ${payload.eta}` : 'Đang dẫn đường'
 
       if (payload.vib) {
-        vibrator.vibrate({ mode: 'short' })
+        try {
+          vibrator.vibrate({ mode: 'short' })
+        } catch (e) {
+          // Ignore vibrator errors
+        }
       }
     } catch (e) {
-      console.error('Failed to parse nav_frame payload', e)
+      // Ignore malformed payloads
     }
   },
 
   onSwipe(event) {
-    if (event.direction === 'right') {
-      app.terminate()
+    if (event && event.direction === 'right') {
+      try {
+        app.terminate()
+      } catch (e) {
+        // Ignore
+      }
     }
   }
 }

@@ -82,8 +82,6 @@ jobs:
       - name: Compile & Sign Xiaomi Vela QuickApp (.rpk) with aiot-toolkit
         run: |
           mkdir -p app/src/main/assets
-          rm -f app/src/main/assets/bandnav11.rpk
-
           mkdir -p vela-bandnav-app/sign/release vela-bandnav-app/sign/debug
           # Export the exact same RSA key & X.509 certificate from debug.keystore
           # so the Android APK and Vela QuickApp (.rpk) share the identical SHA-256 fingerprint
@@ -121,9 +119,32 @@ jobs:
             echo "Using REAL compiled & signed Xiaomi Vela RPK: $COMPILED_RPK"
             cp -f "$COMPILED_RPK" app/src/main/assets/bandnav11.rpk
             unzip -l app/src/main/assets/bandnav11.rpk || true
+            RPK_SIZE=$(wc -c < app/src/main/assets/bandnav11.rpk)
+            echo "Compiled bandnav11.rpk size: ${RPK_SIZE} bytes"
+            if [ "$RPK_SIZE" -gt 12288 ]; then
+              echo "::error::Compiled bandnav11.rpk (${RPK_SIZE}B) exceeds Band 11 single-block 12288B limit!"
+              exit 1
+            fi
+            python3 -c '
+          import zipfile, sys
+          with zipfile.ZipFile("app/src/main/assets/bandnav11.rpk") as z:
+              names = set(z.namelist())
+              required = {"manifest.json", "app.js", "pages/index/index.js"}
+              missing = required - names
+              if missing:
+                  print(f"Missing required compiled entries: {missing}", file=sys.stderr)
+                  sys.exit(1)
+              manifest = z.read("manifest.json").decode("utf-8")
+              if "system.app" in manifest or "system.brightness" in manifest:
+                  print("manifest.json contains restricted Band 11 features!", file=sys.stderr)
+                  sys.exit(1)
+              print("Verified compiled Vela QuickApp structure & clean manifest.json OK")
+          '
+          elif [ -s app/src/main/assets/bandnav11.rpk ]; then
+            echo "::warning::aiot-toolkit compile did not produce dist/*.rpk; preserving committed signed bandnav11.rpk"
           else
-            echo "::warning::aiot-toolkit compile did not produce dist/*.rpk; falling back to source package"
-            (cd vela-bandnav-app/src && zip -q -r ../../app/src/main/assets/bandnav11.rpk .)
+            echo "::error::No valid compiled & signed bandnav11.rpk available!"
+            exit 1
           fi
 
           cp -f app/src/main/assets/bandnav11.rpk "BandNav11-Vela-${{ steps.version.outputs.tag_name }}.rpk"

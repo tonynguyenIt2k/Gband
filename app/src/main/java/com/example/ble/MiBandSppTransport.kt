@@ -50,7 +50,12 @@ class MiBandSppTransport(
 
     sealed interface SppUploadResult {
         data class Success(val transportLabel: String, val bytesSent: Int) : SppUploadResult
-        data class Failed(val diagnostic: String) : SppUploadResult
+        data class Failed(
+            val diagnostic: String,
+            val rpkInstallStatus: Int? = null,
+            val hadExistingSamePackage: Boolean = false,
+            val watchChunkSize: Int = 12_288
+        ) : SppUploadResult
     }
 
     private class AuthenticatedSppSession(
@@ -244,11 +249,21 @@ class MiBandSppTransport(
         macAddress: String,
         authKeyHex: String,
         rpkBytes: ByteArray,
+        preferChunkedBlocks: Boolean = false,
+        removeConflictingPackageFirst: Boolean = false,
         onStatus: (label: String, progress: Float) -> Unit,
         onProgress: (sentBytes: Int, totalBytes: Int) -> Unit
     ): SppUploadResult = sppMutex.withLock {
         closeLiveNavSession()
-        tryInstallRpkOverSppLocked(macAddress, authKeyHex, rpkBytes, onStatus, onProgress)
+        tryInstallRpkOverSppLocked(
+            macAddress = macAddress,
+            authKeyHex = authKeyHex,
+            rpkBytes = rpkBytes,
+            preferChunkedBlocks = preferChunkedBlocks,
+            removeConflictingPackageFirst = removeConflictingPackageFirst,
+            onStatus = onStatus,
+            onProgress = onProgress
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -625,6 +640,8 @@ class MiBandSppTransport(
         macAddress: String,
         authKeyHex: String,
         rpkBytes: ByteArray,
+        preferChunkedBlocks: Boolean,
+        removeConflictingPackageFirst: Boolean,
         onStatus: (label: String, progress: Float) -> Unit,
         onProgress: (sentBytes: Int, totalBytes: Int) -> Unit
     ): SppUploadResult = withContext(Dispatchers.IO) {
@@ -654,14 +671,150 @@ class MiBandSppTransport(
         var frameReader: BlockingFrameReader? = null
 
         try {
+            val manifestInfo = XiaomiVelaProto.extractRpkManifestInfo(rpkBytes)
+            val rpkPackageId = manifestInfo.packageId
+
+            // -----------------------------------------------------------------
+            // Step 4.0: Quick Pre-Install RpkList Check & Optional Conflict Cleanup
+            // Detects if an existing build with the same packageId (potentially signed
+            // by a different cert) is present on Band 11 before installing.
+            // -----------------------------------------------------------------
+            var existingSamePkg: XiaomiVelaProto.RpkInstalledApp? = null
+            onStatus("Đang kiểm tra ứng dụng hiện có trên đồng hồ…", 0.43f)
+            try {
+                val preListProto = XiaomiVelaProto.buildRpkListRequestPacket()
+                val preListSeq = txSeq++
+                val preListEnc = XiaomiVelaProto.encryptDataPayload(
+                    mode = activeCipherMode,
+                    sessionKeys = sessionKeys,
+                    plaintext = preListProto,
+                    counter = txEncCounter++
+                )
+                val preListFrame = XiaomiVelaProto.buildDataFrame(
+                    seq = preListSeq,
+                    channel = XiaomiVelaProto.CHANNEL_PB,
+                    opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+                    payload = preListEnc
+                )
+                safeWriteFrame(connectedSocket, out, preListFrame, "PreRpkList(seq=$preListSeq)")
+
+                val preDeadline = System.currentTimeMillis() + 1_600L
+                while (System.currentTimeMillis() < preDeadline) {
+                    val rem = (preDeadline - System.currentTimeMillis()).coerceAtLeast(60L)
+                    when (val res = XiaomiVelaProto.readNextFrameDetailed(input, rem)) {
+                        is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                            val msg = "Đồng hồ đóng kênh SPP khi kiểm tra danh sách app: ${res.reason}"
+                            onLog("Vela RPK", msg, false)
+                            return@withContext SppUploadResult.Failed(msg)
+                        }
+                        XiaomiVelaProto.FrameReadResult.Timeout -> break
+                        is XiaomiVelaProto.FrameReadResult.Frame -> {
+                            val f = res.frame
+                            if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                                safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(PreRpkList)")
+                                val rawPayload = f.body.copyOfRange(2, f.body.size)
+                                val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                                if (!seenRxSignatures.add(sig)) continue
+                                val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                    opcode = f.body[1],
+                                    rawPayload = rawPayload,
+                                    frameSeq = f.seq,
+                                    sessionKeys = sessionKeys,
+                                    lockedMode = lockedCipherMode,
+                                    expectedCounter = rxEncCounter
+                                )
+                                if (dec.verified) {
+                                    rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                    if (dec.mode != null && lockedCipherMode == null) {
+                                        lockedCipherMode = dec.mode
+                                        activeCipherMode = dec.mode
+                                    }
+                                    val parsedPreList = XiaomiVelaProto.parseRpkListResponse(dec.plaintext)
+                                    if (parsedPreList != null) {
+                                        existingSamePkg = parsedPreList.firstOrNull {
+                                            it.packageId.equals(rpkPackageId, ignoreCase = true)
+                                        }
+                                        val note = if (existingSamePkg != null) {
+                                            "Đã có bản cũ $rpkPackageId trên đồng hồ (tổng ${parsedPreList.size} app)"
+                                        } else {
+                                            "Đồng hồ sạch xung đột (${parsedPreList.size} app bên thứ 3)"
+                                        }
+                                        onLog("Vela RPK", note, true)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (removeConflictingPackageFirst && existingSamePkg != null) {
+                    onStatus("Đang gỡ bản cũ xung đột chữ ký ($rpkPackageId)…", 0.45f)
+                    val delProto = XiaomiVelaProto.buildRpkDeleteRequestPacket(
+                        packageId = existingSamePkg.packageId,
+                        shaBytes = existingSamePkg.shaBytes
+                    )
+                    val delSeq = txSeq++
+                    val delEnc = XiaomiVelaProto.encryptDataPayload(
+                        mode = activeCipherMode,
+                        sessionKeys = sessionKeys,
+                        plaintext = delProto,
+                        counter = txEncCounter++
+                    )
+                    val delFrame = XiaomiVelaProto.buildDataFrame(
+                        seq = delSeq,
+                        channel = XiaomiVelaProto.CHANNEL_PB,
+                        opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+                        payload = delEnc
+                    )
+                    onLog("Vela RPK", "Gửi RpkDel (type=20, sub=3) gỡ bản cũ ${existingSamePkg.packageId}…", true)
+                    safeWriteFrame(connectedSocket, out, delFrame, "RpkDel(seq=$delSeq)")
+
+                    val delDeadline = System.currentTimeMillis() + 1_800L
+                    while (System.currentTimeMillis() < delDeadline) {
+                        val rem = (delDeadline - System.currentTimeMillis()).coerceAtLeast(60L)
+                        when (val res = XiaomiVelaProto.readNextFrameDetailed(input, rem)) {
+                            is XiaomiVelaProto.FrameReadResult.StreamClosed -> break
+                            XiaomiVelaProto.FrameReadResult.Timeout -> break
+                            is XiaomiVelaProto.FrameReadResult.Frame -> {
+                                val f = res.frame
+                                if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                                    safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(RpkDel)")
+                                    val rawPayload = f.body.copyOfRange(2, f.body.size)
+                                    val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                                    if (seenRxSignatures.add(sig)) {
+                                        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                            opcode = f.body[1],
+                                            rawPayload = rawPayload,
+                                            frameSeq = f.seq,
+                                            sessionKeys = sessionKeys,
+                                            lockedMode = lockedCipherMode,
+                                            expectedCounter = rxEncCounter
+                                        )
+                                        if (dec.verified) {
+                                            rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                            if (dec.packetType == XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP) {
+                                                onLog("Vela RPK", "Đồng hồ đã phản hồi gỡ bản cũ (sub=${dec.packetId})", true)
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Thread.sleep(300L)
+                }
+            } catch (e: IOException) {
+                onLog("Vela RPK", "Bỏ qua kiểm tra RpkList trước cài: ${e.message}", false)
+            }
+
             // -----------------------------------------------------------------
             // Step 4A: Verified Vela-v5 RpkInstallStart (Command { type=20, subtype=1 })
             // Requests QuickApp installation approval with packageId, unknown2=3, size
             // BEFORE initiating DataUpload (type=22) and Channel 2 (Mass) transfer.
             // -----------------------------------------------------------------
-            val rpkPackageId = XiaomiVelaProto.extractRpkPackageId(rpkBytes)
-
-            onStatus("Đang xin phép cài đặt QuickApp (type=20)…", 0.46f)
+            onStatus("Đang xin phép cài đặt QuickApp v${manifestInfo.versionName}…", 0.48f)
             val rpkInstallProto = XiaomiVelaProto.buildRpkInstallRequestPacket(
                 packageId = rpkPackageId,
                 rpkSizeBytes = rpkBytes.size
@@ -952,140 +1105,242 @@ class MiBandSppTransport(
             }
 
             // -----------------------------------------------------------------
-            // Step 5: Verified Vela-v5 Channel 2 (Mass) Single-Stream Transfer
-            // Per verified Vela-v5 PROTOCOL.md (supports multi-MB .rpk packages):
-            // Wrap the ENTIRE file in ONE continuous Mass envelope:
-            //   [0x00][0x64][md5: 16B][totalFileLen: u32 LE][entireFileBytes...][crc32: u32 LE]
-            // and slice that single stream into 880B fragments:
-            //   [ch=2][op=1 (Plain)][totalSlices: u16 LE][sliceIndex1Based: u16 LE][frag <= 880B]
-            // Never split >12KB files into multiple [00 64] headers or slice by resumePosition,
-            // as injecting extra [00 64] headers/lengths mid-archive corrupts MD5 & ZIP extraction!
-            // Pacing: ~75ms active-drain via BlockingFrameReader (instant EOF & watch DATA capture)
+            // Step 5: Adaptive Vela-v5 Channel 2 (Mass) Transfer
+            // - Default / Single-Block (<= chunkSize, e.g. our <10 KB BandNav .rpk, and Pass 1 for >12 KB):
+            //   1 continuous envelope `[00 64][md5][totalLen][bytes][crc32]` sliced to 880B fragments.
+            // - Chunk-ACKed Fallback (when > watchChunkHint and Pass 1 returned status=1):
+            //   Splits into `watchChunkHint`-bounded blocks (`<= 12,288B`), awaiting watch `type=22`
+            //   acknowledgment between blocks before sending the next block.
             // -----------------------------------------------------------------
             val total = rpkBytes.size
             val sliceSize = MASS_SAFE_SLICE_SIZE
             val resumeOffset = (prep.resumePosition ?: 0).coerceIn(0, total)
-            val watchChunkHint = prep.expectedSliceLength ?: 12_288
+            val watchChunkHint = (prep.expectedSliceLength ?: 12_288).coerceIn(2_048, 32_768)
+            val useChunkedMode = preferChunkedBlocks && total > watchChunkHint
 
-            // Hand off InputStream to a blocking reader thread so socket EOF/disconnect & watch DATA frames
-            // are detected in <1ms instead of waiting 5s on BluetoothSocket.inputStream.available().
             val reader = BlockingFrameReader(input).also {
                 frameReader = it
                 it.start()
             }
 
             val step5CapturedPackets = mutableListOf<XiaomiVelaProto.DecryptedPacketResult>()
-            val massSlices = XiaomiVelaProto.buildVelaMassSlices(
-                md5Bytes = md5Bytes,
-                fileBytes = rpkBytes,
-                sliceSize = sliceSize
-            )
-            val totalSlices = massSlices.size
+            val transferBlocks: List<XiaomiVelaProto.VelaMassBlock> = if (useChunkedMode) {
+                val effectiveStart = if (resumeOffset in 1 until total) resumeOffset else 0
+                XiaomiVelaProto.buildVelaMassChunkedBlocks(
+                    fullFileMd5 = md5Bytes,
+                    fileBytes = rpkBytes,
+                    blockSize = watchChunkHint,
+                    sliceSize = sliceSize,
+                    startOffset = effectiveStart
+                )
+            } else {
+                listOf(
+                    XiaomiVelaProto.VelaMassBlock(
+                        blockIndex = 0,
+                        totalBlocks = 1,
+                        startOffset = 0,
+                        byteLength = total,
+                        slices = XiaomiVelaProto.buildVelaMassSlices(
+                            md5Bytes = md5Bytes,
+                            fileBytes = rpkBytes,
+                            sliceSize = sliceSize
+                        )
+                    )
+                )
+            }
+
+            val totalSlicesAllBlocks = transferBlocks.sumOf { it.slices.size }.coerceAtLeast(1)
+            val totalStreamBytes = transferBlocks.sumOf { blk ->
+                blk.slices.sumOf { (it.size - 4).coerceAtLeast(0) }
+            }.coerceAtLeast(1)
             var totalSlicesSent = 0
-            val resumeNote = if (resumeOffset > 0) " (resume=$resumeOffset → gửi trọn gói nguyên khối từ đầu)" else ""
+            var streamBytesSent = 0
+            val modeSummary = if (useChunkedMode) {
+                "phân khối có ACK (${transferBlocks.size} khối ≤ ${watchChunkHint}B)"
+            } else if (total <= watchChunkHint) {
+                "1 khối tối ưu (< ${watchChunkHint / 1024} KB)"
+            } else {
+                "nguyên khối liên tục"
+            }
 
             onLog(
                 "Vela MASS",
-                "DataUploadAck OK (dt=$activeMassDataType/0x${activeMassDataType.toString(16).uppercase(Locale.ROOT)}, chunkHint=$watchChunkHint)$resumeNote! Truyền nguyên khối $total bytes theo $totalSlices gói (${sliceSize - 4}B/gói, ch=2 op=1, hdr1=${XiaomiVelaProto.bytesToHexPreview(massSlices.first(), 26)})…",
+                "DataUploadAck OK (dt=$activeMassDataType/0x${activeMassDataType.toString(16).uppercase(Locale.ROOT)}, chunk=$watchChunkHint, resume=$resumeOffset)! Chế độ $modeSummary: $total bytes theo $totalSlicesAllBlocks gói (${sliceSize - 4}B/gói)…",
                 true
             )
 
-            val totalStreamBytes = massSlices.sumOf { (it.size - 4).coerceAtLeast(0) }.coerceAtLeast(1)
-            var streamBytesSent = 0
-            onProgress(0, total)
+            onProgress(if (useChunkedMode && resumeOffset in 1 until total) resumeOffset else 0, total)
 
-            for ((sliceIndex, sliceBody) in massSlices.withIndex()) {
-                val sentSeq = txSeq++
-                val massFrame = XiaomiVelaProto.buildDataFrame(
-                    seq = sentSeq,
-                    channel = XiaomiVelaProto.CHANNEL_MASS,
-                    opcode = XiaomiVelaProto.OPCODE_PLAIN,
-                    payload = sliceBody
-                )
-
-                val sliceSentAt = System.currentTimeMillis()
-                val ackOk = sendChunkWithControlledAck(
-                    socket = connectedSocket,
-                    out = out,
-                    reader = reader,
-                    frame = massFrame,
-                    expectedAckSeq = sentSeq and 0xFF,
-                    sliceIndex = sliceIndex,
-                    totalSlices = totalSlices,
-                    sessionTimeoutMs = sessionParams.sendTimeoutMs.toLong(),
-                    sessionKeys = sessionKeys,
-                    activeCipherMode = activeCipherMode,
-                    expectedRxCounter = rxEncCounter,
-                    onWatchDataPacket = { dec ->
-                        if (dec.verified) {
-                            rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
-                            step5CapturedPackets += dec
-                        }
-                    }
-                )
-                val ackMs = System.currentTimeMillis() - sliceSentAt
-                if (!ackOk.first) {
-                    val sentApprox = ((streamBytesSent.toLong() * total) / totalStreamBytes).toInt().coerceIn(0, total)
-                    val msg = "Dừng truyền .rpk tại gói ${sliceIndex + 1}/$totalSlices ($sentApprox/$total bytes, ${ackMs}ms): ${ackOk.second}"
-                    onLog("Vela MASS", msg, false)
-                    return@withContext SppUploadResult.Failed(msg)
-                }
-
-                totalSlicesSent++
-                streamBytesSent += (sliceBody.size - 4).coerceAtLeast(0)
-                val reportedBytes = ((streamBytesSent.toLong() * total) / totalStreamBytes).toInt().coerceIn(0, total)
-                onProgress(reportedBytes, total)
-
-                if (totalSlices <= 12 || sliceIndex == 0 || sliceIndex == totalSlices - 1 || (sliceIndex + 1) % 5 == 0) {
-                    onLog(
-                        "Vela MASS",
-                        "Gói ${sliceIndex + 1}/$totalSlices ACK OK (seq=${sentSeq and 0xFF}, ${sliceBody.size}B, ${ackMs}ms)",
-                        true
+            for (block in transferBlocks) {
+                val blockSlices = block.slices
+                for ((sliceIndex, sliceBody) in blockSlices.withIndex()) {
+                    val sentSeq = txSeq++
+                    val massFrame = XiaomiVelaProto.buildDataFrame(
+                        seq = sentSeq,
+                        channel = XiaomiVelaProto.CHANNEL_MASS,
+                        opcode = XiaomiVelaProto.OPCODE_PLAIN,
+                        payload = sliceBody
                     )
-                }
 
-                // Active-drain pacing (~75ms per PROTOCOL.md): catches any watch DATA/error/EOF in <1ms
-                val paceStart = System.currentTimeMillis()
-                val paceDeadline = paceStart + CHUNK_PACE_MS
-                while (System.currentTimeMillis() < paceDeadline) {
-                    val rem = (paceDeadline - System.currentTimeMillis()).coerceAtLeast(10L)
-                    when (val extra = reader.poll(rem)) {
-                        is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
-                            val elapsed = System.currentTimeMillis() - paceStart
-                            val msg = "Đồng hồ đóng kênh SPP ngay sau ACK gói ${sliceIndex + 1}/$totalSlices (+${elapsed}ms): ${extra.reason}"
-                            onLog("Vela MASS", msg, false)
-                            return@withContext SppUploadResult.Failed(msg)
+                    val sliceSentAt = System.currentTimeMillis()
+                    val ackOk = sendChunkWithControlledAck(
+                        socket = connectedSocket,
+                        out = out,
+                        reader = reader,
+                        frame = massFrame,
+                        expectedAckSeq = sentSeq and 0xFF,
+                        sliceIndex = totalSlicesSent,
+                        totalSlices = totalSlicesAllBlocks,
+                        sessionTimeoutMs = sessionParams.sendTimeoutMs.toLong(),
+                        sessionKeys = sessionKeys,
+                        activeCipherMode = activeCipherMode,
+                        expectedRxCounter = rxEncCounter,
+                        onWatchDataPacket = { dec ->
+                            if (dec.verified) {
+                                rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                step5CapturedPackets += dec
+                            }
                         }
-                        XiaomiVelaProto.FrameReadResult.Timeout -> break
-                        is XiaomiVelaProto.FrameReadResult.Frame -> {
-                            val ef = extra.frame
-                            if (ef.type == XiaomiVelaProto.FRAME_DATA) {
-                                safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(ef.seq), "ACK(PaceData seq=${ef.seq})")
-                                if (ef.body.size > 2) {
-                                    val rawPayload = ef.body.copyOfRange(2, ef.body.size)
-                                    val sig = "${ef.seq}:${rawPayload.contentHashCode()}"
-                                    if (seenRxSignatures.add(sig)) {
-                                        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
-                                            opcode = ef.body[1],
-                                            rawPayload = rawPayload,
-                                            frameSeq = ef.seq,
-                                            sessionKeys = sessionKeys,
-                                            lockedMode = activeCipherMode,
-                                            expectedCounter = rxEncCounter
-                                        )
-                                        if (dec.verified) {
-                                            rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
-                                            step5CapturedPackets += dec
+                    )
+                    val ackMs = System.currentTimeMillis() - sliceSentAt
+                    if (!ackOk.first) {
+                        val sentApprox = ((streamBytesSent.toLong() * total) / totalStreamBytes).toInt().coerceIn(0, total)
+                        val msg = "Dừng truyền .rpk tại gói ${totalSlicesSent + 1}/$totalSlicesAllBlocks ($sentApprox/$total bytes, ${ackMs}ms): ${ackOk.second}"
+                        onLog("Vela MASS", msg, false)
+                        return@withContext SppUploadResult.Failed(
+                            diagnostic = msg,
+                            hadExistingSamePackage = existingSamePkg != null,
+                            watchChunkSize = watchChunkHint
+                        )
+                    }
+
+                    totalSlicesSent++
+                    streamBytesSent += (sliceBody.size - 4).coerceAtLeast(0)
+                    val baseOffset = if (useChunkedMode) block.startOffset else 0
+                    val reportedBytes = if (useChunkedMode) {
+                        (baseOffset + ((sliceIndex + 1).toLong() * block.byteLength / blockSlices.size.coerceAtLeast(1)).toInt()).coerceIn(0, total)
+                    } else {
+                        ((streamBytesSent.toLong() * total) / totalStreamBytes).toInt().coerceIn(0, total)
+                    }
+                    onProgress(reportedBytes, total)
+
+                    if (totalSlicesAllBlocks <= 14 || totalSlicesSent == 1 || totalSlicesSent == totalSlicesAllBlocks || totalSlicesSent % 5 == 0) {
+                        onLog(
+                            "Vela MASS",
+                            "Gói $totalSlicesSent/$totalSlicesAllBlocks ACK OK (khối ${block.blockIndex + 1}/${block.totalBlocks}, seq=${sentSeq and 0xFF}, ${sliceBody.size}B, ${ackMs}ms)",
+                            true
+                        )
+                    }
+
+                    // Active-drain pacing (~75ms per PROTOCOL.md): catches any watch DATA/error/EOF in <1ms
+                    val paceStart = System.currentTimeMillis()
+                    val paceDeadline = paceStart + CHUNK_PACE_MS
+                    while (System.currentTimeMillis() < paceDeadline) {
+                        val rem = (paceDeadline - System.currentTimeMillis()).coerceAtLeast(10L)
+                        when (val extra = reader.poll(rem)) {
+                            is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                                val elapsed = System.currentTimeMillis() - paceStart
+                                val msg = "Đồng hồ đóng kênh SPP ngay sau ACK gói $totalSlicesSent/$totalSlicesAllBlocks (+${elapsed}ms): ${extra.reason}"
+                                onLog("Vela MASS", msg, false)
+                                return@withContext SppUploadResult.Failed(
+                                    diagnostic = msg,
+                                    hadExistingSamePackage = existingSamePkg != null,
+                                    watchChunkSize = watchChunkHint
+                                )
+                            }
+                            XiaomiVelaProto.FrameReadResult.Timeout -> break
+                            is XiaomiVelaProto.FrameReadResult.Frame -> {
+                                val ef = extra.frame
+                                if (ef.type == XiaomiVelaProto.FRAME_DATA) {
+                                    safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(ef.seq), "ACK(PaceData seq=${ef.seq})")
+                                    if (ef.body.size > 2) {
+                                        val rawPayload = ef.body.copyOfRange(2, ef.body.size)
+                                        val sig = "${ef.seq}:${rawPayload.contentHashCode()}"
+                                        if (seenRxSignatures.add(sig)) {
+                                            val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                                opcode = ef.body[1],
+                                                rawPayload = rawPayload,
+                                                frameSeq = ef.seq,
+                                                sessionKeys = sessionKeys,
+                                                lockedMode = activeCipherMode,
+                                                expectedCounter = rxEncCounter
+                                            )
+                                            if (dec.verified) {
+                                                rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                                step5CapturedPackets += dec
+                                            }
+                                            onLog(
+                                                "Vela MASS",
+                                                "Phản hồi đồng hồ sau gói $totalSlicesSent/$totalSlicesAllBlocks (ch=${ef.body[0]}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 64)}",
+                                                true
+                                            )
                                         }
-                                        onLog(
-                                            "Vela MASS",
-                                            "Phản hồi đồng hồ sau gói ${sliceIndex + 1}/$totalSlices (ch=${ef.body[0]}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 64)}",
-                                            true
-                                        )
                                     }
                                 }
                             }
                         }
+                    }
+                }
+
+                // In multi-block chunked mode, wait for the watch's per-block type=22 acknowledgment
+                // between consecutive blocks so Band 11 commits the chunk buffer before receiving the next one.
+                if (useChunkedMode && block.blockIndex < block.totalBlocks - 1) {
+                    var blockAcked = step5CapturedPackets.any {
+                        it.packetType == XiaomiVelaProto.PACKET_TYPE_MASS_V2 ||
+                            it.packetType == XiaomiVelaProto.PACKET_TYPE_MASS
+                    }
+                    if (!blockAcked) {
+                        val blockAckDeadline = System.currentTimeMillis() + 3_200L
+                        while (System.currentTimeMillis() < blockAckDeadline && !blockAcked) {
+                            val rem = (blockAckDeadline - System.currentTimeMillis()).coerceAtLeast(40L)
+                            when (val extra = reader.poll(rem)) {
+                                is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                                    val msg = "Đồng hồ đóng kênh SPP khi chờ ACK khối ${block.blockIndex + 1}/${block.totalBlocks}: ${extra.reason}"
+                                    onLog("Vela MASS", msg, false)
+                                    return@withContext SppUploadResult.Failed(
+                                        diagnostic = msg,
+                                        hadExistingSamePackage = existingSamePkg != null,
+                                        watchChunkSize = watchChunkHint
+                                    )
+                                }
+                                XiaomiVelaProto.FrameReadResult.Timeout -> break
+                                is XiaomiVelaProto.FrameReadResult.Frame -> {
+                                    val ef = extra.frame
+                                    if (ef.type == XiaomiVelaProto.FRAME_DATA && ef.body.size > 2) {
+                                        safeWriteFrame(connectedSocket, out, XiaomiVelaProto.buildAckFrame(ef.seq), "ACK(BlockDone)")
+                                        val rawPayload = ef.body.copyOfRange(2, ef.body.size)
+                                        val sig = "${ef.seq}:${rawPayload.contentHashCode()}"
+                                        if (seenRxSignatures.add(sig)) {
+                                            val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                                opcode = ef.body[1],
+                                                rawPayload = rawPayload,
+                                                frameSeq = ef.seq,
+                                                sessionKeys = sessionKeys,
+                                                lockedMode = activeCipherMode,
+                                                expectedCounter = rxEncCounter
+                                            )
+                                            if (dec.verified) {
+                                                rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                                step5CapturedPackets += dec
+                                                if (dec.packetType == XiaomiVelaProto.PACKET_TYPE_MASS_V2 ||
+                                                    dec.packetType == XiaomiVelaProto.PACKET_TYPE_MASS
+                                                ) {
+                                                    blockAcked = true
+                                                    onLog(
+                                                        "Vela MASS",
+                                                        "Đồng hồ ACK khối ${block.blockIndex + 1}/${block.totalBlocks} (type=${dec.packetType}, id=${dec.packetId}) — tiếp tục khối kế tiếp…",
+                                                        true
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!blockAcked) {
+                        onLog("Vela MASS", "Hết thời gian chờ ACK khối ${block.blockIndex + 1}/${block.totalBlocks} — tiếp tục khối tiếp theo…", true)
                     }
                 }
             }
@@ -1100,6 +1355,7 @@ class MiBandSppTransport(
             var gotInstallDone = false
             var installReportedSuccess = false
             var installErrorDetail: String? = null
+            var installStatusCode: Int? = null
             var lastStep6Info: String? = null
             var socketClosedDuringFinish = false
 
@@ -1144,16 +1400,17 @@ class MiBandSppTransport(
                     gotInstallDone = true
                     val installResult = XiaomiVelaProto.parseRpkInstallResultResponse(dec.plaintext)
                     if (installResult != null) {
+                        installStatusCode = installResult.status
                         val isOk = installResult.status == 0
                         onLog(
                             "Vela RPK",
-                            "Nhận kết quả cài RPK (type=20, sub=2): status=${installResult.status}, pkg=${installResult.packageId.ifBlank { "?" }}",
+                            "Nhận kết quả cài RPK (type=20, sub=2): ${XiaomiVelaProto.describeRpkInstallStatus(installResult.status)}, pkg=${installResult.packageId.ifBlank { "?" }}",
                             isOk
                         )
                         if (isOk) {
                             installReportedSuccess = true
                         } else if (installResult.status != null) {
-                            installErrorDetail = "Đồng hồ báo mã lỗi cài đặt RPK status=${installResult.status} (${installResult.packageId.ifBlank { rpkPackageId }})"
+                            installErrorDetail = "Đồng hồ báo lỗi cài RPK: ${XiaomiVelaProto.describeRpkInstallStatus(installResult.status)} (${installResult.packageId.ifBlank { rpkPackageId }})"
                         }
                     } else {
                         val rpkStatus = XiaomiVelaProto.parseRpkInstallStartResponse(dec.plaintext)
@@ -1161,6 +1418,7 @@ class MiBandSppTransport(
                             if (rpkStatus.isApproved) {
                                 installReportedSuccess = true
                             } else {
+                                installStatusCode = rpkStatus.cmd
                                 installErrorDetail = "Đồng hồ báo mã lỗi cài đặt RPK cmd=${rpkStatus.cmd} ($innerSummary)"
                             }
                         } else if (containerField != null) {
@@ -1358,14 +1616,24 @@ class MiBandSppTransport(
 
             if (installedApps != null) {
                 val errSuffix = installErrorDetail?.let { " ($it)" } ?: ""
-                val msg = "Đã truyền đủ $total bytes qua SPP nhưng đồng hồ KHÔNG cài $rpkPackageId (hiện có ${installedApps!!.size} ứng dụng trên đồng hồ)$errSuffix. Firmware Mi Band 11 có thể yêu cầu tệp .rpk biên dịch/ký chuẩn AIoT-IDE — bạn có thể chọn cài tệp .rpk khác ở nút bên dưới."
+                val msg = "Đã truyền đủ $total bytes qua SPP nhưng đồng hồ KHÔNG cài $rpkPackageId (hiện có ${installedApps!!.size} ứng dụng trên đồng hồ)$errSuffix."
                 onLog("Vela RPK", msg, false)
-                return@withContext SppUploadResult.Failed(msg)
+                return@withContext SppUploadResult.Failed(
+                    diagnostic = msg,
+                    rpkInstallStatus = installStatusCode,
+                    hadExistingSamePackage = existingSamePkg != null,
+                    watchChunkSize = watchChunkHint
+                )
             }
 
             if (installErrorDetail != null) {
                 onLog("Vela RPK", installErrorDetail!!, false)
-                return@withContext SppUploadResult.Failed(installErrorDetail!!)
+                return@withContext SppUploadResult.Failed(
+                    diagnostic = installErrorDetail!!,
+                    rpkInstallStatus = installStatusCode,
+                    hadExistingSamePackage = existingSamePkg != null,
+                    watchChunkSize = watchChunkHint
+                )
             }
 
             if (installReportedSuccess) {
@@ -1379,7 +1647,12 @@ class MiBandSppTransport(
                 append("). Hãy kiểm tra danh sách ứng dụng trên Mi Band 11 hoặc xem nhật ký SPP bên dưới.")
             }
             onLog("Vela RPK", unverifiedMsg, false)
-            SppUploadResult.Failed(unverifiedMsg)
+            SppUploadResult.Failed(
+                diagnostic = unverifiedMsg,
+                rpkInstallStatus = installStatusCode,
+                hadExistingSamePackage = existingSamePkg != null,
+                watchChunkSize = watchChunkHint
+            )
         } catch (e: IOException) {
             val msg = "Lỗi socket $activeLabel trong phiên truyền .rpk: ${e.message ?: "IOException"}"
             onLog("Vela SPP", msg, false)

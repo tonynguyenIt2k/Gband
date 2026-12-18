@@ -99,6 +99,7 @@ fun WatchConnectionScreen(
     onConnectViaMiFitnessBridge: (String, String) -> Unit,
     onDisconnectDevice: () -> Unit,
     onVibrateTest: () -> Unit,
+    onSendTestNavToWatch: () -> Unit,
     onInstallRpkToBand: (String) -> Unit,
     onPickCustomRpkFile: () -> Unit,
     onExportRpkFile: () -> Unit,
@@ -235,13 +236,22 @@ fun WatchConnectionScreen(
                                 )
                                 Text(
                                     text = if (installState is RpkInstallState.Completed) {
-                                        "Đã cài • Phiên bản 1.2.1"
+                                        "Đã cài • Phiên bản ${rpkInfo.versionName} • $rpkSizeKb"
                                     } else {
-                                        "Phiên bản 1.2.1 • $rpkSizeKb"
+                                        "Phiên bản ${rpkInfo.versionName} • $rpkSizeKb"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (installState is RpkInstallState.Completed) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (rpkInfo.isSingleBlockCompact) {
+                                    Text(
+                                        text = "Tối ưu 1 khối (< 12 KB) • ${rpkInfo.packageId}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = BadgeGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -347,6 +357,39 @@ fun WatchConnectionScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Cài tệp .rpk khác từ máy",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // 1-tap dual-channel test (direct encrypted SPP notification + BandNav HUD)
+                        FilledTonalButton(
+                            onClick = {
+                                if (!hasValidKey && activeMac.isNullOrBlank()) {
+                                    showLogGuideSheet = true
+                                } else {
+                                    onSendTestNavToWatch()
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = BadgeGreen.copy(alpha = 0.16f),
+                                contentColor = BadgeGreen
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("connect_send_test_nav_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Navigation,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Gửi thử chỉ đường lên đồng hồ",
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

@@ -33,8 +33,13 @@ sealed interface RpkInstallState {
 data class BundledRpkInfo(
     val fileName: String,
     val sizeBytes: Int,
-    val available: Boolean
-)
+    val available: Boolean,
+    val versionName: String = "1.3.0",
+    val versionCode: Int? = null,
+    val packageId: String = "com.aistudio.bandnav.mxbvkp"
+) {
+    val isSingleBlockCompact: Boolean get() = sizeBytes in 1..12_288
+}
 
 /**
  * Handles loading the bundled Xiaomi Vela QuickApp (`bandnav11.rpk`), validating the user's
@@ -62,10 +67,14 @@ class VelaQuickAppInstaller(
     fun inspectBundledRpk(): BundledRpkInfo {
         return try {
             val bytes = context.assets.open(BUNDLED_RPK_ASSET).use { it.readBytes() }
+            val manifest = XiaomiVelaProto.extractRpkManifestInfo(bytes)
             BundledRpkInfo(
                 fileName = BUNDLED_RPK_ASSET,
                 sizeBytes = bytes.size,
-                available = bytes.isNotEmpty()
+                available = bytes.isNotEmpty(),
+                versionName = manifest.versionName,
+                versionCode = manifest.versionCode,
+                packageId = manifest.packageId
             )
         } catch (_: Exception) {
             BundledRpkInfo(
@@ -243,22 +252,40 @@ class VelaQuickAppInstaller(
         delay(if (pausedBle) 850L else 200L)
 
         var sppResult: MiBandSppTransport.SppUploadResult = MiBandSppTransport.SppUploadResult.Failed("Chưa bắt đầu truyền")
+        var preferChunkedBlocks = false
+        var removeConflictingFirst = false
+        var triedChunkedMode = false
+        var triedConflictCleanup = false
+
         try {
             val maxAttempts = 5
             for (attempt in 1..maxAttempts) {
                 if (attempt > 1) {
+                    val retryReason = when {
+                        removeConflictingFirst && !triedConflictCleanup ->
+                            "Đang gỡ bản cũ xung đột & cài lại (lần $attempt/$maxAttempts)…"
+                        preferChunkedBlocks ->
+                            "Đang thử chế độ phân khối chờ ACK cho tệp lớn (lần $attempt/$maxAttempts)…"
+                        else ->
+                            "Đang tự động tiếp tục truyền .rpk (lần $attempt/$maxAttempts)…"
+                    }
                     _installState.value = RpkInstallState.Authenticating(
-                        stepLabel = "Đang tự động tiếp tục truyền .rpk (lần $attempt/$maxAttempts)…",
+                        stepLabel = retryReason,
                         progress = (0.20f + attempt * 0.08f).coerceAtMost(0.50f)
                     )
-                    onLog("Vela SPP", "Tự động nối lại kênh SPP lần $attempt/$maxAttempts sau 850ms (tiếp từ vị trí đồng hồ đã lưu)…", true)
+                    onLog("Vela SPP", "$retryReason (chờ 850ms để đồng hồ mở lại RFCOMM)…", true)
                     delay(850L)
                 }
+
+                if (preferChunkedBlocks) triedChunkedMode = true
+                if (removeConflictingFirst) triedConflictCleanup = true
 
                 sppResult = sppTransport.tryInstallRpkOverSpp(
                     macAddress = resolvedMac,
                     authKeyHex = cleanedKey,
                     rpkBytes = rpkBytes,
+                    preferChunkedBlocks = preferChunkedBlocks,
+                    removeConflictingPackageFirst = removeConflictingFirst,
                     onStatus = { label, prog ->
                         _installState.value = RpkInstallState.Authenticating(label, prog)
                     },
@@ -270,8 +297,29 @@ class VelaQuickAppInstaller(
                 if (sppResult is MiBandSppTransport.SppUploadResult.Success) {
                     break
                 }
-                val diag = (sppResult as MiBandSppTransport.SppUploadResult.Failed).diagnostic
-                if (isNonRetryableRejection(diag)) {
+                val failed = sppResult as MiBandSppTransport.SppUploadResult.Failed
+
+                // Adaptive recovery 1: If watch rejected with status=1 and an older build of the
+                // exact same packageId is already installed (signature conflict), uninstall via RpkDel & retry once.
+                if (failed.rpkInstallStatus == 1 && failed.hadExistingSamePackage && !triedConflictCleanup) {
+                    removeConflictingFirst = true
+                    onLog("Vela RPK", "Phát hiện bản cũ cùng mã gói có thể xung đột chữ ký — tự động gỡ bản cũ và cài lại…", true)
+                    continue
+                }
+
+                // Adaptive recovery 2: If a large custom .rpk (> chunkSize) failed in single-stream mode,
+                // automatically switch to chunkSize-paced block-ACKed transfer and retry once.
+                if (failed.rpkInstallStatus == 1 && rpkBytes.size > failed.watchChunkSize && !triedChunkedMode) {
+                    preferChunkedBlocks = true
+                    onLog(
+                        "Vela MASS",
+                        "Tệp .rpk (${rpkBytes.size}B) lớn hơn khối ${failed.watchChunkSize}B — tự động chuyển sang chế độ phân khối chờ ACK…",
+                        true
+                    )
+                    continue
+                }
+
+                if (isNonRetryableRejection(failed.diagnostic)) {
                     break
                 }
             }

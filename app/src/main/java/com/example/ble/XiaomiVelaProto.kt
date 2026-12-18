@@ -51,6 +51,7 @@ object XiaomiVelaProto {
     const val MASS_ID_UPLOAD = 0      // Command { type=22, subtype=0, dataUpload { dataUploadRequest } }
     const val RPK_SUBTYPE_LIST = 0    // Command { type=20, subtype=0 }
     const val RPK_SUBTYPE_INSTALL = 1 // Command { type=20, subtype=1, rpkMessage { rpkInfo } }
+    const val RPK_SUBTYPE_DELETE = 3  // Command { type=20, subtype=3, rpkMessage { rpkDel } }
 
     const val MASS_DATA_TYPE_QUICK_APP = 64  // 0x40 (64 decimal): Verified Vela-v5 QuickApp (.rpk)
     const val MASS_DATA_TYPE_RPK_ALT = 0x64  // 0x64 (100 decimal): Alternate Vela-v5 dataUpload type
@@ -945,27 +946,52 @@ object XiaomiVelaProto {
         return AuthConfirmInfo(directErr, null, bytesToHexPreview(packetBytes))
     }
 
+    data class RpkManifestInfo(
+        val packageId: String,
+        val name: String,
+        val versionName: String,
+        val versionCode: Int?
+    )
+
     /**
-     * Extracts the QuickApp package ID (`"package": "..."`) from `manifest.json` inside an `.rpk` zip archive.
+     * Parses `manifest.json` inside an `.rpk` ZIP archive to extract real package ID, app name,
+     * versionName, and versionCode for accurate UI display and SPP RpkInstallStart metadata.
      */
-    fun extractRpkPackageId(rpkBytes: ByteArray, fallback: String = "com.aistudio.bandnav.vela"): String {
+    fun extractRpkManifestInfo(
+        rpkBytes: ByteArray,
+        fallbackPackage: String = "com.aistudio.bandnav.mxbvkp"
+    ): RpkManifestInfo {
         return try {
             java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(rpkBytes)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory && entry.name.equals("manifest.json", ignoreCase = true)) {
                         val jsonText = zis.readBytes().toString(Charsets.UTF_8)
-                        val match = Regex("\"package\"\\s*:\\s*\"([^\"]+)\"").find(jsonText)
-                        val pkg = match?.groupValues?.getOrNull(1)?.trim()
-                        if (!pkg.isNullOrEmpty()) return pkg
+                        val pkg = Regex("\"package\"\\s*:\\s*\"([^\"]+)\"").find(jsonText)?.groupValues?.getOrNull(1)?.trim()
+                        val name = Regex("\"name\"\\s*:\\s*\"([^\"]+)\"").find(jsonText)?.groupValues?.getOrNull(1)?.trim()
+                        val verName = Regex("\"versionName\"\\s*:\\s*\"([^\"]+)\"").find(jsonText)?.groupValues?.getOrNull(1)?.trim()
+                        val verCode = Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(jsonText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        return RpkManifestInfo(
+                            packageId = pkg?.takeIf { it.isNotEmpty() } ?: fallbackPackage,
+                            name = name?.takeIf { it.isNotEmpty() } ?: "BandNav 11",
+                            versionName = verName?.takeIf { it.isNotEmpty() } ?: "1.3.0",
+                            versionCode = verCode
+                        )
                     }
                     entry = zis.nextEntry
                 }
             }
-            fallback
+            RpkManifestInfo(fallbackPackage, "BandNav 11", "1.3.0", null)
         } catch (_: Exception) {
-            fallback
+            RpkManifestInfo(fallbackPackage, "BandNav 11", "1.3.0", null)
         }
+    }
+
+    /**
+     * Extracts the QuickApp package ID (`"package": "..."`) from `manifest.json` inside an `.rpk` zip archive.
+     */
+    fun extractRpkPackageId(rpkBytes: ByteArray, fallback: String = "com.aistudio.bandnav.vela"): String {
+        return extractRpkManifestInfo(rpkBytes, fallbackPackage = fallback).packageId
     }
 
     /**
@@ -1034,7 +1060,8 @@ object XiaomiVelaProto {
     data class RpkInstalledApp(
         val packageId: String,
         val shaHex: String,
-        val name: String
+        val name: String,
+        val shaBytes: ByteArray = ByteArray(0)
     )
 
     /**
@@ -1043,6 +1070,45 @@ object XiaomiVelaProto {
     fun buildRpkListRequestPacket(): ByteArray {
         return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
             encodeVarintField(2, RPK_SUBTYPE_LIST.toLong())
+    }
+
+    /**
+     * Verified Vela-v5 RPK uninstall command (`Command { type=20, subtype=3 }`):
+     * WearPacket {
+     *   type(1) = 20 (THIRDPARTY_APP),
+     *   subtype(2) = 3 (DELETE),
+     *   rpkMessage(22) {
+     *     rpkDel(5) {
+     *       rpkInfoList(1) {
+     *         id(1) = packageId,
+     *         sha(2) = shaBytes (optional 20-byte signature from RpkList)
+     *       }
+     *     }
+     *   }
+     * }
+     */
+    fun buildRpkDeleteRequestPacket(
+        packageId: String,
+        shaBytes: ByteArray = ByteArray(0)
+    ): ByteArray {
+        val rpkInfo = encodeStringField(1, packageId) +
+            if (shaBytes.isNotEmpty()) encodeBytesField(2, shaBytes) else ByteArray(0)
+        val rpkDel = encodeBytesField(1, rpkInfo)
+        val rpkMessage = encodeBytesField(5, rpkDel)
+        val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+            encodeVarintField(2, RPK_SUBTYPE_DELETE.toLong()) +
+            encodeBytesField(containerFieldNum, rpkMessage)
+    }
+
+    fun describeRpkInstallStatus(status: Int?): String = when (status) {
+        0 -> "Thành công"
+        1 -> "status=1 (gói bị từ chối: kiểm tra manifest, chữ ký hoặc kích thước khối > 12 KB)"
+        2 -> "status=2 (đồng hồ không đủ dung lượng bộ nhớ trống)"
+        3 -> "status=3 (lỗi xác thực chữ ký hoặc cấu trúc gói .rpk)"
+        4 -> "status=4 (phiên bản thấp hơn bản đang cài trên đồng hồ)"
+        null -> "không rõ mã trạng thái"
+        else -> "status=$status"
     }
 
     /**
@@ -1156,7 +1222,12 @@ object XiaomiVelaProto {
                 ?: itemFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }
                     ?.bytesValue?.toString(Charsets.UTF_8)?.trim()
                 ?: id
-            return RpkInstalledApp(packageId = id, shaHex = shaHex, name = name)
+            return RpkInstalledApp(
+                packageId = id,
+                shaHex = shaHex,
+                name = name,
+                shaBytes = shaBytes
+            )
         }
 
         val rpkFields = decodeProtoFields(msgBytes)
@@ -1343,6 +1414,57 @@ object XiaomiVelaProto {
             idx1Based++
         }
         return result
+    }
+
+    data class VelaMassBlock(
+        val blockIndex: Int,
+        val totalBlocks: Int,
+        val startOffset: Int,
+        val byteLength: Int,
+        val slices: List<ByteArray>
+    )
+
+    /**
+     * Splits a large `.rpk` (> `chunkSize`, e.g. > 12,288 bytes) into `chunkSize`-bounded Vela-v5 Mass
+     * blocks so each block fits within the watch's negotiated `DataUploadAck.chunkSize` buffer and can
+     * await a per-block `type=22` watch acknowledgment before transmitting the next block.
+     */
+    fun buildVelaMassChunkedBlocks(
+        fullFileMd5: ByteArray,
+        fileBytes: ByteArray,
+        blockSize: Int,
+        sliceSize: Int,
+        startOffset: Int = 0
+    ): List<VelaMassBlock> {
+        require(fullFileMd5.size == 16) { "MD5 phải đủ 16 byte" }
+        val safeBlockSize = blockSize.coerceIn(1024, 32_768)
+        val clampedStart = startOffset.coerceIn(0, fileBytes.size)
+        val remaining = fileBytes.size - clampedStart
+        if (remaining <= 0) return emptyList()
+
+        val totalBlocks = (remaining + safeBlockSize - 1) / safeBlockSize
+        val blocks = ArrayList<VelaMassBlock>(totalBlocks)
+        var offset = clampedStart
+        var blockIdx = 0
+        while (offset < fileBytes.size) {
+            val end = minOf(offset + safeBlockSize, fileBytes.size)
+            val chunk = fileBytes.copyOfRange(offset, end)
+            val slices = buildVelaMassSlices(
+                md5Bytes = fullFileMd5,
+                fileBytes = chunk,
+                sliceSize = sliceSize
+            )
+            blocks += VelaMassBlock(
+                blockIndex = blockIdx,
+                totalBlocks = totalBlocks,
+                startOffset = offset,
+                byteLength = chunk.size,
+                slices = slices
+            )
+            offset = end
+            blockIdx++
+        }
+        return blocks
     }
 
     /**

@@ -158,6 +158,21 @@ class XiaomiVelaProtoTest {
     }
 
     @Test
+    fun parsesRealBand11RpkInstallResultPacket() {
+        val inner = XiaomiVelaProto.encodeVarintField(1, 1) +
+            XiaomiVelaProto.encodeStringField(2, "com.aistudio.bandnav.vela")
+        val rpkMsg = XiaomiVelaProto.encodeBytesField(4, inner)
+        val packet = XiaomiVelaProto.encodeVarintField(1, 20) +
+            XiaomiVelaProto.encodeVarintField(2, 2) +
+            XiaomiVelaProto.encodeBytesField(22, rpkMsg)
+
+        val parsed = XiaomiVelaProto.parseRpkInstallResultResponse(packet)
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.status)
+        assertEquals("com.aistudio.bandnav.vela", parsed.packageId)
+    }
+
+    @Test
     fun bundledRpkIsCompiledAndSignedVelaQuickApp() {
         val rpkFile = listOf(
             File("src/main/assets/bandnav11.rpk"),
@@ -165,10 +180,10 @@ class XiaomiVelaProtoTest {
         ).firstOrNull { it.exists() }
         assertNotNull("bandnav11.rpk asset must exist", rpkFile)
         val bytes = rpkFile!!.readBytes()
-        assertTrue("RPK should be > 2500 bytes when compiled & signed", bytes.size > 2500)
+        assertTrue("RPK should be compact (2500..4600 bytes) for fast 5-slice upload", bytes.size in 2500..4600)
         assertEquals("com.aistudio.bandnav.vela", XiaomiVelaProto.extractRpkPackageId(bytes))
 
-        // Verify compiled JS entries, QuickApp 3-arg factory, manifest v1.2.0, and META-INF/CERT exist inside ZIP
+        // Verify compiled JS entries, QuickApp 3-arg factory, manifest v1.2.1, and META-INF/CERT exist inside ZIP
         val entries = mutableMapOf<String, ByteArray>()
         java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
             var e = zis.nextEntry
@@ -184,11 +199,15 @@ class XiaomiVelaProtoTest {
         assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
 
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        assertTrue("manifest.json must have versionCode 4", manifestText.contains("\"versionCode\": 4") || manifestText.contains("\"versionCode\":4"))
-        assertTrue("manifest.json must have versionName 1.2.0", manifestText.contains("\"1.2.0\""))
+        assertTrue("manifest.json must have versionCode 5", manifestText.contains("\"versionCode\": 5") || manifestText.contains("\"versionCode\":5"))
+        assertTrue("manifest.json must have versionName 1.2.1", manifestText.contains("\"1.2.1\""))
 
         val indexJsText = entries["pages/index/index.js"]!!.toString(Charsets.UTF_8)
-        assertTrue("index.js must use 3-arg QuickApp \$app_define\$ factory", indexJsText.contains("function(\$app_require\$, \$app_exports\$, \$app_module\$)"))
+        assertTrue(
+            "index.js must use 3-arg QuickApp \$app_define\$ factory",
+            indexJsText.contains("function(\$app_require\$,\$app_exports\$,\$app_module\$)") ||
+                indexJsText.contains("function(\$app_require\$, \$app_exports\$, \$app_module\$)")
+        )
         assertTrue("index.js must attach template to \$app_module\$.exports", indexJsText.contains("\$app_module\$.exports.template"))
 
         // Verify whole-file RPK Sig Block 42 marker is present

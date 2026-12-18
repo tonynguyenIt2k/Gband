@@ -42,9 +42,9 @@ class MiBandSppTransport(
             UUID.fromString("1497b047-98b0-40a2-b91e-1d06f85c4f1d") to "Xiaomi Wear SPP",
             UUID.fromString("00000000-deca-fade-deca-deafdecacaff") to "Xiaomi Vela SPP"
         )
-        private const val MASS_SAFE_SLICE_SIZE = 516 // 4B <HH header + 512B frag (avoids Band 11 RFCOMM L2CAP buffer drop)
+        private const val MASS_SAFE_SLICE_SIZE = 884 // 4B <HH header + 880B frag (verified Mi Fitness / Vela-v5 slice size)
         private const val SOCKET_SUBWRITE_SIZE = 1024 // Send <= 1024B L1 frame in a single atomic RFCOMM write
-        private const val CHUNK_PACE_MS = 105L // Controlled inter-chunk pacing so Band 11 flash commits cleanly in 1 tap
+        private const val CHUNK_PACE_MS = 75L // Verified ~0.075s inter-chunk pacing per Vela-v5 PROTOCOL.md
         private const val MAX_CHUNK_RETRIES = 2
     }
 
@@ -976,6 +976,7 @@ class MiBandSppTransport(
                 it.start()
             }
 
+            val step5CapturedPackets = mutableListOf<XiaomiVelaProto.DecryptedPacketResult>()
             var totalSlicesSent = 0
             if (remainingBytes.isEmpty()) {
                 onProgress(total, total)
@@ -1084,8 +1085,13 @@ class MiBandSppTransport(
                                                 rawPayload = ef.body.copyOfRange(2, ef.body.size),
                                                 frameSeq = ef.seq,
                                                 sessionKeys = sessionKeys,
-                                                lockedMode = activeCipherMode
+                                                lockedMode = activeCipherMode,
+                                                expectedCounter = rxEncCounter
                                             )
+                                            if (dec.verified) {
+                                                rxEncCounter = maxOf(rxEncCounter + 1, dec.counterUsed + 1)
+                                                step5CapturedPackets += dec
+                                            }
                                             onLog(
                                                 "Vela MASS",
                                                 "Phản hồi đồng hồ sau gói ${sliceIndex + 1}/$totalSlices (ch=${ef.body[0]}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 64)}",
@@ -1150,38 +1156,54 @@ class MiBandSppTransport(
                 }
                 if (dec.packetType == XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP) {
                     gotInstallDone = true
-                    val rpkStatus = XiaomiVelaProto.parseRpkInstallStartResponse(dec.plaintext)
-                    if (rpkStatus != null) {
-                        if (rpkStatus.isApproved) {
+                    val installResult = XiaomiVelaProto.parseRpkInstallResultResponse(dec.plaintext)
+                    if (installResult != null) {
+                        onLog(
+                            "Vela RPK",
+                            "Nhận kết quả cài RPK (type=20, sub=2): status=${installResult.status}, pkg=${installResult.packageId.ifBlank { "?" }}",
+                            installResult.status == 0 || installResult.status == 1
+                        )
+                        if (installResult.status == 0) {
                             installReportedSuccess = true
-                        } else {
-                            installErrorDetail = "Đồng hồ báo mã lỗi cài đặt RPK cmd=${rpkStatus.cmd} ($innerSummary)"
+                        } else if (installResult.status != null && installResult.status != 1) {
+                            installErrorDetail = "Đồng hồ báo mã lỗi cài đặt RPK status=${installResult.status} (${installResult.packageId})"
                         }
-                    } else if (containerField != null) {
-                        // Inspect nested status varints (0 = OK, non-zero = error code)
-                        val cFields = XiaomiVelaProto.decodeProtoFields(containerField.bytesValue)
-                        val nestedVarints = cFields.flatMap { cf ->
-                            if (cf.wireType == 2) {
-                                XiaomiVelaProto.decodeProtoFields(cf.bytesValue)
-                                    .filter { it.wireType == 0 }
-                                    .map { it.fieldNumber to it.varintValue.toInt() }
-                            } else if (cf.wireType == 0) {
-                                listOf(cf.fieldNumber to cf.varintValue.toInt())
+                    } else {
+                        val rpkStatus = XiaomiVelaProto.parseRpkInstallStartResponse(dec.plaintext)
+                        if (rpkStatus != null) {
+                            if (rpkStatus.isApproved) {
+                                installReportedSuccess = true
                             } else {
-                                emptyList()
+                                installErrorDetail = "Đồng hồ báo mã lỗi cài đặt RPK cmd=${rpkStatus.cmd} ($innerSummary)"
                             }
-                        }
-                        val nonZero = nestedVarints.firstOrNull { (_, v) -> v != 0 && v < 1000 }
-                        if (nonZero != null) {
-                            installErrorDetail = "Đồng hồ từ chối gói RPK (f${nonZero.first}=${nonZero.second}; $innerSummary)"
-                        } else if (nestedVarints.any { (_, v) -> v == 0 }) {
-                            installReportedSuccess = true
+                        } else if (containerField != null) {
+                            val cFields = XiaomiVelaProto.decodeProtoFields(containerField.bytesValue)
+                            val nestedVarints = cFields.flatMap { cf ->
+                                if (cf.wireType == 2) {
+                                    XiaomiVelaProto.decodeProtoFields(cf.bytesValue)
+                                        .filter { it.wireType == 0 }
+                                        .map { it.fieldNumber to it.varintValue.toInt() }
+                                } else if (cf.wireType == 0) {
+                                    listOf(cf.fieldNumber to cf.varintValue.toInt())
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            val nonZero = nestedVarints.firstOrNull { (_, v) -> v != 0 && v < 1000 }
+                            if (nonZero != null) {
+                                installErrorDetail = "Đồng hồ từ chối gói RPK (f${nonZero.first}=${nonZero.second}; $innerSummary)"
+                            } else if (nestedVarints.any { (_, v) -> v == 0 }) {
+                                installReportedSuccess = true
+                            }
                         }
                     }
                 }
             }
 
-            while (System.currentTimeMillis() < finishDeadline && !(gotUploadDone && gotInstallDone)) {
+            // Process any post-transfer status packets already captured during Step 5 pacing
+            step5CapturedPackets.forEach { inspectPostTransferPacket(it) }
+
+            while (System.currentTimeMillis() < finishDeadline && !gotInstallDone && !gotUploadDone) {
                 val rem = (finishDeadline - System.currentTimeMillis()).coerceAtLeast(100L)
                 when (val res = reader.poll(rem)) {
                     is XiaomiVelaProto.FrameReadResult.Frame -> {
@@ -1228,7 +1250,7 @@ class MiBandSppTransport(
             if (!socketClosedDuringFinish && connectedSocket.isConnected) {
                 onStatus("Đang kiểm tra danh sách app trên đồng hồ…", 0.97f)
                 // Brief settle for Vela QuickApp registry commit
-                val settleEnd = System.currentTimeMillis() + 450L
+                val settleEnd = System.currentTimeMillis() + 900L
                 while (System.currentTimeMillis() < settleEnd) {
                     val rem = (settleEnd - System.currentTimeMillis()).coerceAtLeast(30L)
                     when (val extra = reader.poll(rem)) {
@@ -1312,7 +1334,7 @@ class MiBandSppTransport(
                                                 }.ifBlank { "(chưa có app bên thứ 3)" }
                                                 onLog(
                                                     "Vela RPK",
-                                                    "Danh sách app trên đồng hồ (${parsedList.size}): $namesPreview",
+                                                    "Danh sách app trên đồng hồ (${parsedList.size}): $namesPreview [hex=${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 48)}]",
                                                     true
                                                 )
                                             } else {

@@ -1092,8 +1092,43 @@ object XiaomiVelaProto {
             encodeBytesField(containerFieldNum, notificationContainer)
     }
 
+    data class RpkInstallResultInfo(
+        val status: Int?,
+        val packageId: String,
+        val rawHex: String
+    )
+
     /**
-     * Parses Band's `type = 20` (`RpkMessage { rpkList(1) { rpkInfoList(1)[] { id(1), sha(2), name(5) } } }`) response.
+     * Parses Band 11's `type = 20, subtype = 2` (`RpkInstallResult`) notification pushed right after
+     * Mass transfer completes (e.g. `08 14 10 02 B2 01 ... 08 <status> 12 <len> <packageId>`).
+     */
+    fun parseRpkInstallResultResponse(decodedProto: ByteArray): RpkInstallResultInfo? {
+        val top = decodeProtoFieldsStrict(decodedProto) ?: return null
+        val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        val pktSub = top.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        if (pktType != PACKET_TYPE_THIRDPARTY_APP || pktSub != 2) return null
+
+        val containerTag = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        val msgBytes = top.firstOrNull { it.fieldNumber == containerTag && it.wireType == 2 }?.bytesValue
+            ?: top.firstOrNull { it.wireType == 2 }?.bytesValue
+            ?: return RpkInstallResultInfo(null, "", bytesToHexPreview(decodedProto, 64))
+
+        val rpkFields = decodeProtoFields(msgBytes)
+        val innerSub = rpkFields.firstOrNull { it.wireType == 2 && it.bytesValue.isNotEmpty() }?.bytesValue
+        val fields = if (innerSub != null) decodeProtoFields(innerSub) else rpkFields
+        val status = fields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt()
+        val pkg = fields.firstOrNull { it.fieldNumber == 2 && it.wireType == 2 }
+            ?.bytesValue?.toString(Charsets.UTF_8)?.trim().orEmpty()
+        return RpkInstallResultInfo(
+            status = status,
+            packageId = pkg,
+            rawHex = bytesToHexPreview(decodedProto, 64)
+        )
+    }
+
+    /**
+     * Parses Band's `type = 20` (`RpkMessage { rpkList(1) { rpkInfoList(1)[] { id(1), sha(2), name(5) } } }`) response,
+     * with fallback for direct `rpkInfoList` entries inside `rpkMessage(22)`.
      * Returns `null` if packet is not a `type=20` RpkList response, or the parsed list (possibly empty) if it is.
      */
     fun parseRpkListResponse(decodedProto: ByteArray): List<RpkInstalledApp>? {
@@ -1101,25 +1136,19 @@ object XiaomiVelaProto {
         val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
         val pktSub = top.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
         if (pktType != PACKET_TYPE_THIRDPARTY_APP) return null
+        if (pktSub != null && pktSub != RPK_SUBTYPE_LIST) return null
 
         val containerTag = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
         val msgBytes = top.firstOrNull { it.fieldNumber == containerTag && it.wireType == 2 }?.bytesValue
         if (msgBytes == null) {
             return if (pktSub == RPK_SUBTYPE_LIST) emptyList() else null
         }
-        val rpkFields = decodeProtoFields(msgBytes)
-        val rpkListBytes = rpkFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue
-        if (rpkListBytes == null) {
-            return if (pktSub == RPK_SUBTYPE_LIST && rpkFields.isEmpty()) emptyList() else null
-        }
 
-        val listFields = decodeProtoFields(rpkListBytes)
-        val apps = mutableListOf<RpkInstalledApp>()
-        for (entry in listFields) {
-            if (entry.wireType != 2 || entry.bytesValue.isEmpty()) continue
-            val itemFields = decodeProtoFields(entry.bytesValue)
+        fun extractItem(itemBytes: ByteArray): RpkInstalledApp? {
+            val itemFields = decodeProtoFields(itemBytes)
             val id = itemFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }
                 ?.bytesValue?.toString(Charsets.UTF_8)?.trim().orEmpty()
+            if (id.isEmpty() || !id.all { it.code in 32..126 }) return null
             val shaBytes = itemFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 2 }?.bytesValue ?: ByteArray(0)
             val shaHex = shaBytes.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
             val name = itemFields.firstOrNull { it.fieldNumber == 5 && it.wireType == 2 }
@@ -1127,8 +1156,31 @@ object XiaomiVelaProto {
                 ?: itemFields.firstOrNull { it.fieldNumber == 3 && it.wireType == 2 }
                     ?.bytesValue?.toString(Charsets.UTF_8)?.trim()
                 ?: id
-            if (id.isNotEmpty()) {
-                apps += RpkInstalledApp(packageId = id, shaHex = shaHex, name = name)
+            return RpkInstalledApp(packageId = id, shaHex = shaHex, name = name)
+        }
+
+        val rpkFields = decodeProtoFields(msgBytes)
+        val apps = mutableListOf<RpkInstalledApp>()
+        val rpkListBytes = rpkFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue
+        if (rpkListBytes != null) {
+            // Standard layout: rpkMessage(22) -> rpkList(1) -> repeated rpkInfoList(1)
+            val listFields = decodeProtoFields(rpkListBytes)
+            for (entry in listFields) {
+                if (entry.wireType == 2 && entry.bytesValue.isNotEmpty()) {
+                    extractItem(entry.bytesValue)?.let { apps += it }
+                }
+            }
+            // Fallback: rpkList(1) itself is a single RpkInfoList entry
+            if (apps.isEmpty()) {
+                extractItem(rpkListBytes)?.let { apps += it }
+            }
+        }
+        // Fallback: repeated RpkInfoList directly under rpkMessage(22)
+        if (apps.isEmpty()) {
+            for (entry in rpkFields) {
+                if (entry.wireType == 2 && entry.bytesValue.isNotEmpty()) {
+                    extractItem(entry.bytesValue)?.let { apps += it }
+                }
             }
         }
         return apps

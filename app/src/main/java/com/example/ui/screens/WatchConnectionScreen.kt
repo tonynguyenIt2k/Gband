@@ -235,9 +235,9 @@ fun WatchConnectionScreen(
                                 )
                                 Text(
                                     text = if (installState is RpkInstallState.Completed) {
-                                        "Đã cài • Phiên bản 1.2.0"
+                                        "Đã cài • Phiên bản 1.2.1"
                                     } else {
-                                        "Phiên bản 1.2.0 • $rpkSizeKb"
+                                        "Phiên bản 1.2.1 • $rpkSizeKb"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (installState is RpkInstallState.Completed) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant

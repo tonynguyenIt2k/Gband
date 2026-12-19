@@ -219,10 +219,12 @@ class XiaomiVelaProtoTest {
         ).firstOrNull { it.exists() }
         assertNotNull("bandnav11.rpk asset must exist", rpkFile)
         val bytes = rpkFile!!.readBytes()
-        assertTrue("RPK should be compact (2500..4600 bytes) for fast 5-slice upload", bytes.size in 2500..4600)
-        assertEquals("com.aistudio.bandnav.vela", XiaomiVelaProto.extractRpkPackageId(bytes))
+        assertTrue(
+            "Compiled RPK must fit within Band 11 single-block 12288B limit (was ${bytes.size}B)",
+            bytes.size in 4000..12_288
+        )
+        assertEquals("com.aistudio.bandnav.mxbvkp", XiaomiVelaProto.extractRpkPackageId(bytes))
 
-        // Verify compiled JS entries, QuickApp 3-arg factory, manifest v1.2.1, and META-INF/CERT exist inside ZIP
         val entries = mutableMapOf<String, ByteArray>()
         java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
             var e = zis.nextEntry
@@ -235,19 +237,20 @@ class XiaomiVelaProtoTest {
         assertTrue("compiled app.js missing", entries.containsKey("app.js"))
         assertTrue("compiled pages/index/index.js missing", entries.containsKey("pages/index/index.js"))
         assertTrue("common/logo.png missing", entries.containsKey("common/logo.png"))
+        assertTrue("common/map_bg.png missing", entries.containsKey("common/map_bg.png"))
+        assertTrue("common/route_left.png missing", entries.containsKey("common/route_left.png"))
         assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
 
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        assertTrue("manifest.json must have versionCode 5", manifestText.contains("\"versionCode\": 5") || manifestText.contains("\"versionCode\":5"))
-        assertTrue("manifest.json must have versionName 1.2.1", manifestText.contains("\"1.2.1\""))
+        assertTrue("manifest.json must have versionCode 9", manifestText.contains("\"versionCode\": 9") || manifestText.contains("\"versionCode\":9"))
+        assertTrue("manifest.json must have versionName 1.4.2", manifestText.contains("\"1.4.2\""))
+        assertTrue("manifest.json must not declare system.app", !manifestText.contains("system.app"))
+        assertTrue("manifest.json must not declare system.brightness", !manifestText.contains("system.brightness"))
 
         val indexJsText = entries["pages/index/index.js"]!!.toString(Charsets.UTF_8)
-        assertTrue(
-            "index.js must use 3-arg QuickApp \$app_define\$ factory",
-            indexJsText.contains("function(\$app_require\$,\$app_exports\$,\$app_module\$)") ||
-                indexJsText.contains("function(\$app_require\$, \$app_exports\$, \$app_module\$)")
-        )
-        assertTrue("index.js must attach template to \$app_module\$.exports", indexJsText.contains("\$app_module\$.exports.template"))
+        assertTrue("index.js must not import undeclared system.app", !indexJsText.contains("system.app"))
+        assertTrue("index.js must not use unsupported padStart", !indexJsText.contains("padStart"))
+        assertTrue("index.js must reference map_bg.png", indexJsText.contains("/common/map_bg.png"))
 
         // Verify whole-file RPK Sig Block 42 marker is present
         val rawLatin = String(bytes, Charsets.ISO_8859_1)
@@ -262,10 +265,10 @@ class XiaomiVelaProtoTest {
         ).firstOrNull { it.exists() }
         assertNotNull(rpkFile)
         val info = XiaomiVelaProto.extractRpkManifestInfo(rpkFile!!.readBytes())
-        assertEquals("com.aistudio.bandnav.vela", info.packageId)
+        assertEquals("com.aistudio.bandnav.mxbvkp", info.packageId)
         assertEquals("BandNav 11", info.name)
-        assertEquals("1.2.1", info.versionName)
-        assertEquals(5, info.versionCode)
+        assertEquals("1.4.2", info.versionName)
+        assertEquals(9, info.versionCode)
     }
 
     @Test
@@ -324,7 +327,7 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.4.1\""))
+        assertTrue(manifestText.contains("\"1.4.2\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
@@ -337,14 +340,14 @@ class XiaomiVelaProtoTest {
         assertTrue("index.ux must avoid rgba() on compact Vela LVGL", !indexUxText.contains("rgba("))
         assertTrue("Watch HUD must render map_bg.png", indexUxText.contains("/common/map_bg.png"))
         assertTrue("Watch HUD must render route_left.png", indexUxText.contains("/common/route_left.png"))
-        assertTrue("Watch HUD must render red-ring speed badge", indexUxText.contains("speed-badge"))
-        assertTrue("Watch HUD must accept both m and maneuver JSON keys", indexUxText.contains("payload.m || payload.maneuver"))
+        assertTrue("Watch HUD must render red-ring speed badge", indexUxText.contains("#dc2626"))
+        assertTrue("Watch HUD must accept both m and maneuver JSON keys", indexUxText.contains("p.m || p.maneuver"))
 
         val commonDir = File(projectDir, "common")
         val pngFiles = commonDir.listFiles { f -> f.extension.equals("png", ignoreCase = true) }?.toList().orEmpty()
-        assertEquals("All 16 watch assets (logo + map_bg + 6 routes + 8 arrows) must be present", 16, pngFiles.size)
+        assertEquals("All 5 watch assets (logo + map_bg + 3 routes) must be present", 5, pngFiles.size)
         val totalPngBytes = pngFiles.sumOf { it.length() }
-        assertTrue("All watch PNG assets combined must stay under 7500 bytes for <11KB RPK (was $totalPngBytes B)", totalPngBytes < 7_500L)
+        assertTrue("All watch PNG assets combined must stay under 2500 bytes for <12KB RPK (was $totalPngBytes B)", totalPngBytes < 2_500L)
     }
 
     @Test

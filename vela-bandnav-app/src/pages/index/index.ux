@@ -1,278 +1,197 @@
 <template>
-  <div class="page" onclick="onTapMap">
-    <stack class="stage">
-      <image class="bg-map" src="/common/map_bg.png"></image>
-
-      <div class="route-wrap">
-        <image class="route-img" src="{{ routeImg }}"></image>
+  <div class="p" onclick="tap">
+    <stack class="p">
+      <image class="bg" src="/common/map_bg.png"></image>
+      <div class="rw">
+        <image class="ri" src="{{ rt }}"></image>
       </div>
-
-      <div class="hud-layer">
-        <div class="top-group">
-          <text class="clock-text">{{ clock }}</text>
-          <div class="speed-row">
-            <div class="speed-badge">
-              <text class="speed-text">{{ speedLimit }}</text>
+      <div class="hud">
+        <div class="top">
+          <text class="clk">{{ ck }}</text>
+          <div class="sr">
+            <div class="sb">
+              <text class="st">{{ lm }}</text>
             </div>
           </div>
         </div>
-
-        <div class="bottom-group">
-          <div class="turn-row">
-            <image class="turn-arrow" src="{{ arrowIcon }}"></image>
-            <text class="distance-text">{{ distance }}</text>
-          </div>
-          <text class="road-text">{{ road }}</text>
-          <text class="{{ isLiveNav ? 'status-live' : 'status-idle' }}">{{ statusLine }}</text>
+        <div class="bot">
+          <text class="dt">{{ gl }} {{ ds }}</text>
+          <text class="rd">{{ rd }}</text>
+          <text class="sl">{{ sl }}</text>
         </div>
       </div>
-
-      <image if="{{ hasFrame }}" class="bg-map" src="{{ frameSrc }}"></image>
     </stack>
   </div>
 </template>
 
 <script>
-import interconnect from '@system.interconnect'
-import vibrator from '@system.vibrator'
+import ic from '@system.interconnect'
+import vb from '@system.vibrator'
 
-var DEMO_STEPS = [
-  { m: 'LEFT', d: '20 m', r: 'Đường Nguyễn Trung Trực', lim: '50' },
-  { m: 'RIGHT', d: '120 m', r: 'Đường Lê Lợi', lim: '50' },
-  { m: 'STRAIGHT', d: '450 m', r: 'Đường Hai Bà Trưng', lim: '60' },
-  { m: 'ROUNDABOUT', d: '200 m', r: 'Vòng xuyến Ngã 6', lim: '40' },
-  { m: 'U_TURN', d: '80 m', r: 'Đường Nguyễn Huệ', lim: '50' }
+var D = [
+  ['LEFT', '20 m', 'Đường Nguyễn Trung Trực', '50'],
+  ['RIGHT', '120 m', 'Đường Lê Lợi', '50'],
+  ['STRAIGHT', '450 m', 'Đường Hai Bà Trưng', '60'],
+  ['U_TURN', '80 m', 'Đường Nguyễn Huệ', '40']
 ]
+
+function res(m, g) {
+  var k = (m || '').toUpperCase()
+  if (k.indexOf('LEFT') >= 0 || g === '↰' || g === '←' || g === '↖') return ['/common/route_left.png', '←']
+  if (k.indexOf('RIGHT') >= 0 || g === '↱' || g === '→' || g === '↗') return ['/common/route_right.png', '→']
+  if (k === 'U_TURN' || k === 'ROUNDABOUT' || g === '↺' || g === '↶' || g === '⟳') return ['/common/route_left.png', '↺']
+  return ['/common/route_straight.png', '↑']
+}
 
 export default {
   private: {
-    conn: null,
-    clockTimer: null,
-    isConnected: false,
-    isLiveNav: false,
-    hasFrame: false,
-    demoIndex: 0,
-    clock: '00:00',
-    speedLimit: '50',
-    routeImg: '/common/route_left.png',
-    arrowIcon: '/common/arrow_left.png',
-    distance: '20 m',
-    road: 'Đường Nguyễn Trung Trực',
-    statusLine: 'Chạm đổi hướng thử',
-    frameSrc: ''
+    cn: null,
+    tm: null,
+    ok: false,
+    lv: false,
+    di: 0,
+    ck: '00:00',
+    lm: '50',
+    rt: '/common/route_left.png',
+    gl: '←',
+    ds: '20 m',
+    rd: 'Đường Nguyễn Trung Trực',
+    sl: 'Chạm đổi hướng'
   },
 
   onInit: function () {
-    var self = this
-    self.updateLocalClock()
+    var s = this
+    s.upd()
     try {
-      self.clockTimer = setInterval(function () {
-        self.updateLocalClock()
-      }, 15000)
+      s.tm = setInterval(function () { s.upd() }, 15000)
     } catch (e) {}
-    self.initInterconnect()
+    s.net()
   },
 
   onDestroy: function () {
     try {
-      if (this.clockTimer) {
-        clearInterval(this.clockTimer)
-        this.clockTimer = null
-      }
+      if (this.tm) clearInterval(this.tm)
+      this.tm = null
     } catch (e) {}
   },
 
-  updateLocalClock: function () {
+  upd: function () {
     try {
-      var now = new Date()
-      var h = now.getHours()
-      var m = now.getMinutes()
-      this.clock = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m
+      var n = new Date()
+      var h = n.getHours()
+      var m = n.getMinutes()
+      this.ck = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m
     } catch (e) {}
   },
 
-  initInterconnect: function () {
-    var self = this
+  net: function () {
+    var s = this
     try {
-      if (!interconnect || !interconnect.instance) return
-      self.conn = interconnect.instance()
-      if (!self.conn) return
-      if (self.conn.getReadyState) {
-        self.conn.getReadyState({
-          success: function (data) {
-            self.isConnected = !!(data && data.status === 1)
-            if (!self.isLiveNav && self.isConnected) {
-              self.statusLine = 'Đã kết nối • Chờ dẫn đường'
-            }
+      if (!ic || !ic.instance) return
+      s.cn = ic.instance()
+      if (!s.cn) return
+      if (s.cn.getReadyState) {
+        s.cn.getReadyState({
+          success: function (d) {
+            s.ok = !!(d && d.status === 1)
+            if (!s.lv && s.ok) s.sl = 'Đã kết nối'
           },
-          fail: function () {
-            self.isConnected = false
-          }
+          fail: function () { s.ok = false }
         })
       }
-      self.conn.onopen = function () {
-        self.isConnected = true
-        if (!self.isLiveNav) {
-          self.statusLine = 'Đã kết nối • Chờ dẫn đường'
-        }
-        self.sendHelloPing()
+      s.cn.onopen = function () {
+        s.ok = true
+        if (!s.lv) s.sl = 'Đã kết nối'
+        s.hi()
       }
-      self.conn.onclose = function () {
-        self.isConnected = false
-        if (!self.isLiveNav) {
-          self.statusLine = 'Chạm đổi hướng thử'
-        }
+      s.cn.onclose = function () {
+        s.ok = false
+        if (!s.lv) s.sl = 'Chạm đổi hướng'
       }
-      self.conn.onerror = function () {
-        self.isConnected = false
+      s.cn.onerror = function () { s.ok = false }
+      s.cn.onmessage = function (ev) {
+        s.ok = true
+        if (ev && ev.data) s.rx(ev.data)
       }
-      self.conn.onmessage = function (ev) {
-        self.isConnected = true
-        if (ev && ev.data) {
-          self.handleIncomingPayload(ev.data)
-        }
-      }
-    } catch (e) {
-      self.isConnected = false
-    }
+    } catch (e) { s.ok = false }
   },
 
-  sendHelloPing: function () {
+  hi: function () {
     try {
-      if (this.conn && this.conn.send) {
-        this.conn.send({
-          data: { type: 'hello', app: 'bandnav11', v: '1.4.1' }
-        })
-      }
+      if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', app: 'bandnav11', v: '1.4.2' } })
     } catch (e) {}
   },
 
-  vibrateShort: function () {
+  vib: function () {
     try {
-      if (vibrator && vibrator.vibrate) {
-        vibrator.vibrate({ mode: 'short' })
-      }
+      if (vb && vb.vibrate) vb.vibrate({ mode: 'short' })
     } catch (e) {}
   },
 
-  onTapMap: function () {
-    this.updateLocalClock()
-    this.sendHelloPing()
-    if (!this.isLiveNav) {
-      this.demoIndex = (this.demoIndex + 1) % DEMO_STEPS.length
-      var sample = DEMO_STEPS[this.demoIndex]
-      this.routeImg = this.resolveRouteImg(sample.m, '')
-      this.arrowIcon = this.resolveArrowIcon(sample.m, '')
-      this.distance = sample.d
-      this.road = sample.r
-      this.speedLimit = sample.lim
-      this.statusLine = this.isConnected ? 'Đã kết nối • Chạm đổi thử' : 'Xem trước • Chạm đổi thử'
-      this.vibrateShort()
+  tap: function () {
+    this.upd()
+    this.hi()
+    if (!this.lv) {
+      this.di = (this.di + 1) % D.length
+      var x = D[this.di]
+      var r = res(x[0], '')
+      this.rt = r[0]
+      this.gl = r[1]
+      this.ds = x[1]
+      this.rd = x[2]
+      this.lm = x[3]
+      this.sl = this.ok ? 'Đã kết nối' : 'Chạm đổi hướng'
+      this.vib()
     }
   },
 
-  resolveRouteImg: function (maneuver, glyph) {
-    var m = (maneuver || '').toUpperCase()
-    if (m === 'LEFT' || m === 'SHARP_LEFT' || m === 'SLIGHT_LEFT' || glyph === '↰' || glyph === '←' || glyph === '↖') {
-      return '/common/route_left.png'
-    }
-    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || m === 'SLIGHT_RIGHT' || glyph === '↱' || glyph === '→' || glyph === '↗') {
-      return '/common/route_right.png'
-    }
-    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') {
-      return '/common/route_uturn.png'
-    }
-    if (m === 'ROUNDABOUT' || glyph === '⟳') {
-      return '/common/route_roundabout.png'
-    }
-    if (m === 'ARRIVED' || glyph === '✓') {
-      return '/common/route_arrived.png'
-    }
-    return '/common/route_straight.png'
-  },
-
-  resolveArrowIcon: function (maneuver, glyph) {
-    var m = (maneuver || '').toUpperCase()
-    if (m === 'LEFT' || m === 'SHARP_LEFT' || glyph === '↰' || glyph === '←') return '/common/arrow_left.png'
-    if (m === 'RIGHT' || m === 'SHARP_RIGHT' || glyph === '↱' || glyph === '→') return '/common/arrow_right.png'
-    if (m === 'SLIGHT_LEFT' || glyph === '↖') return '/common/arrow_slight_left.png'
-    if (m === 'SLIGHT_RIGHT' || glyph === '↗') return '/common/arrow_slight_right.png'
-    if (m === 'U_TURN' || glyph === '↺' || glyph === '↶') return '/common/arrow_uturn.png'
-    if (m === 'ROUNDABOUT' || glyph === '⟳') return '/common/arrow_roundabout.png'
-    if (m === 'ARRIVED' || glyph === '✓') return '/common/arrow_arrived.png'
-    return '/common/arrow_straight.png'
-  },
-
-  handleIncomingPayload: function (rawData) {
+  rx: function (raw) {
     try {
-      var payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData
-      if (!payload) return
-      if (payload.type && payload.type !== 'nav_frame') return
-
-      var maneuverVal = payload.m || payload.maneuver || ''
-      var glyphVal = payload.glyph || ''
-
-      if (payload.clk) this.clock = String(payload.clk)
-      if (maneuverVal || glyphVal) {
-        this.routeImg = this.resolveRouteImg(maneuverVal, glyphVal)
-        this.arrowIcon = this.resolveArrowIcon(maneuverVal, glyphVal)
+      var p = typeof raw === 'string' ? JSON.parse(raw) : raw
+      if (!p || (p.type && p.type !== 'nav_frame')) return
+      var mv = p.m || p.maneuver || ''
+      var gv = p.glyph || ''
+      if (p.clk) this.ck = String(p.clk)
+      if (mv || gv) {
+        var r = res(mv, gv)
+        this.rt = r[0]
+        this.gl = r[1]
       }
-      if (payload.d) this.distance = String(payload.d)
-      if (payload.r) this.road = String(payload.r)
-      if (payload.lim) this.speedLimit = String(payload.lim)
-      if (payload.img) {
-        this.frameSrc = 'data:image/jpeg;base64,' + payload.img
-        this.hasFrame = true
-      } else {
-        this.frameSrc = ''
-        this.hasFrame = false
-      }
-
-      this.isLiveNav = true
-      this.statusLine = payload.eta ? ('Đang dẫn đường • ' + payload.eta) : 'Đang dẫn đường'
-
-      if (payload.vib) {
-        this.vibrateShort()
-      }
+      if (p.d) this.ds = String(p.d)
+      if (p.r) this.rd = String(p.r)
+      if (p.lim) this.lm = String(p.lim)
+      this.lv = true
+      this.sl = p.eta ? ('Dẫn đường • ' + p.eta) : 'Đang dẫn đường'
+      if (p.vib) this.vib()
     } catch (e) {}
   }
 }
 </script>
 
 <style>
-.page {
+.p {
   width: 212px;
   height: 520px;
   background-color: #1d2025;
 }
-
-.stage {
-  width: 212px;
-  height: 520px;
-}
-
-.bg-map {
+.bg {
   width: 212px;
   height: 520px;
   object-fit: cover;
 }
-
-.route-wrap {
+.rw {
   width: 212px;
   height: 520px;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
   padding-top: 132px;
 }
-
-.route-img {
+.ri {
   width: 212px;
   height: 210px;
   object-fit: contain;
 }
-
-.hud-layer {
+.hud {
   width: 212px;
   height: 520px;
   flex-direction: column;
@@ -281,30 +200,24 @@ export default {
   padding-top: 24px;
   padding-bottom: 24px;
 }
-
-.top-group {
+.top {
   width: 212px;
   flex-direction: column;
   align-items: center;
 }
-
-.clock-text {
+.clk {
   color: #ffffff;
   font-size: 28px;
   font-weight: bold;
   text-align: center;
 }
-
-.speed-row {
+.sr {
   width: 212px;
   flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
   padding-left: 22px;
   margin-top: 18px;
 }
-
-.speed-badge {
+.sb {
   width: 56px;
   height: 56px;
   border-radius: 28px;
@@ -314,42 +227,26 @@ export default {
   align-items: center;
   justify-content: center;
 }
-
-.speed-text {
+.st {
   color: #111827;
   font-size: 22px;
   font-weight: bold;
   text-align: center;
 }
-
-.bottom-group {
+.bot {
   width: 212px;
   flex-direction: column;
   align-items: center;
   padding-left: 10px;
   padding-right: 10px;
 }
-
-.turn-row {
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-}
-
-.turn-arrow {
-  width: 34px;
-  height: 34px;
-  margin-right: 8px;
-  object-fit: contain;
-}
-
-.distance-text {
+.dt {
   color: #ffffff;
-  font-size: 32px;
+  font-size: 30px;
   font-weight: bold;
+  text-align: center;
 }
-
-.road-text {
+.rd {
   width: 192px;
   color: #f3f4f6;
   font-size: 18px;
@@ -358,17 +255,8 @@ export default {
   text-overflow: ellipsis;
   margin-top: 6px;
 }
-
-.status-live {
+.sl {
   color: #4ade80;
-  font-size: 12px;
-  font-weight: bold;
-  text-align: center;
-  margin-top: 6px;
-}
-
-.status-idle {
-  color: #94a3b8;
   font-size: 12px;
   text-align: center;
   margin-top: 6px;

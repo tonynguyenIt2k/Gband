@@ -240,8 +240,8 @@ class XiaomiVelaProtoTest {
         assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
 
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        assertTrue("manifest.json must have versionCode 10", manifestText.contains("\"versionCode\": 10") || manifestText.contains("\"versionCode\":10"))
-        assertTrue("manifest.json must have versionName 1.4.3", manifestText.contains("\"1.4.3\""))
+        assertTrue("manifest.json must have versionCode 11", manifestText.contains("\"versionCode\": 11") || manifestText.contains("\"versionCode\":11"))
+        assertTrue("manifest.json must have versionName 1.4.4", manifestText.contains("\"1.4.4\""))
         assertTrue("manifest.json must not declare system.app", !manifestText.contains("system.app"))
         assertTrue("manifest.json must not declare system.brightness", !manifestText.contains("system.brightness"))
 
@@ -266,8 +266,8 @@ class XiaomiVelaProtoTest {
         val info = XiaomiVelaProto.extractRpkManifestInfo(rpkFile!!.readBytes())
         assertEquals("com.aistudio.bandnav.mxbvkp", info.packageId)
         assertEquals("BandNav 11", info.name)
-        assertEquals("1.4.3", info.versionName)
-        assertEquals(10, info.versionCode)
+        assertEquals("1.4.4", info.versionName)
+        assertEquals(11, info.versionCode)
     }
 
     @Test
@@ -342,7 +342,7 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.4.3\""))
+        assertTrue(manifestText.contains("\"1.4.4\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
@@ -395,5 +395,61 @@ class XiaomiVelaProtoTest {
         val appFields = XiaomiVelaProto.decodeProtoFieldsStrict(appMsg)!!
         assertEquals("com.aistudio.bandnav.mxbvkp", appFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
         assertEquals(sampleJson, appFields.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun autoLearnsInterconnectEnvelopeFromWatchHelloAndBuildsReplyAndStop() {
+        val watchHelloJson = """{"type":"hello","v":"1.4.4"}"""
+        val watchLeaf = XiaomiVelaProto.encodeStringField(1, "com.aistudio.bandnav.mxbvkp") +
+            XiaomiVelaProto.encodeBytesField(2, watchHelloJson.toByteArray(Charsets.UTF_8)) +
+            XiaomiVelaProto.encodeVarintField(4, 7L)
+        val watchOuter = XiaomiVelaProto.encodeBytesField(3, watchLeaf)
+        val watchPacket = XiaomiVelaProto.encodeVarintField(1, 26L) +
+            XiaomiVelaProto.encodeVarintField(2, 1L) +
+            XiaomiVelaProto.encodeBytesField(28, watchOuter)
+
+        val inspected = XiaomiVelaProto.inspectIncomingInterconnectPacket(
+            l2Channel = XiaomiVelaProto.CHANNEL_PB,
+            decryptedPayload = watchPacket
+        )
+        assertNotNull("Must detect watch @system.interconnect hello packet", inspected)
+        assertEquals(watchHelloJson, inspected!!.jsonText)
+        assertEquals("com.aistudio.bandnav.mxbvkp", inspected.packageId)
+        assertEquals(26, inspected.envelope.packetType)
+        assertEquals(1, inspected.envelope.packetId)
+        assertEquals(28, inspected.envelope.outerFieldNum)
+        assertEquals(3, inspected.envelope.innerWrapperFieldNum)
+        assertEquals(1, inspected.envelope.packageFieldNum)
+        assertEquals(2, inspected.envelope.payloadFieldNum)
+
+        val outgoingJson = """{"type":"nav_frame","m":"LEFT","d":"50 m","r":"Lê Lợi","vc":3}"""
+        val (replyCh, replyPacket) = XiaomiVelaProto.buildInterconnectFromTemplate(
+            template = inspected.envelope,
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            payloadBytes = outgoingJson.toByteArray(Charsets.UTF_8)
+        )
+        assertEquals(XiaomiVelaProto.CHANNEL_PB, replyCh)
+        val replyTop = XiaomiVelaProto.decodeProtoFieldsStrict(replyPacket)!!
+        assertEquals(26L, replyTop.first { it.fieldNumber == 1 }.varintValue)
+        assertEquals(1L, replyTop.first { it.fieldNumber == 2 }.varintValue)
+        val replyOuter = replyTop.first { it.fieldNumber == 28 }.bytesValue
+        val replyInner = XiaomiVelaProto.decodeProtoFieldsStrict(replyOuter)!!.first { it.fieldNumber == 3 }.bytesValue
+        val replyLeaf = XiaomiVelaProto.decodeProtoFieldsStrict(replyInner)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", replyLeaf.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(outgoingJson, replyLeaf.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(7L, replyLeaf.first { it.fieldNumber == 4 }.varintValue)
+
+        // Raw JSON channel detection & round-trip
+        val rawHello = """{"type":"hello","v":"1.4.4"}""".toByteArray(Charsets.UTF_8)
+        val rawInspected = XiaomiVelaProto.inspectIncomingInterconnectPacket(l2Channel = 5, decryptedPayload = rawHello)
+        assertNotNull(rawInspected)
+        assertTrue(rawInspected!!.envelope.isRawJsonChannel)
+        val (rawReplyCh, rawReplyBytes) = XiaomiVelaProto.buildInterconnectFromTemplate(
+            template = rawInspected.envelope,
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            payloadBytes = XiaomiVelaProto.buildStopNavigationJson().toByteArray(Charsets.UTF_8)
+        )
+        assertEquals(5.toByte(), rawReplyCh)
+        assertEquals("""{"type":"nav_stop"}""", rawReplyBytes.toString(Charsets.UTF_8))
     }
 }

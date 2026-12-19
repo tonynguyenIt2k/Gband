@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.ble.BandMapFrameRenderer
 import com.example.ble.BundledRpkInfo
 import com.example.ble.MiBandBleManager
+import com.example.ble.MiBandSppTransport
 import com.example.ble.RenderedBandFrame
 import com.example.ble.RpkInstallState
 import com.example.ble.VelaQuickAppInstaller
@@ -84,6 +85,7 @@ class BandNavRepository(private val appContext: Context) {
 
     val rpkInstallState: StateFlow<RpkInstallState> = velaInstaller.installState
     val watchAppsState: StateFlow<WatchAppsState> = velaInstaller.watchAppsState
+    val watchNavLinkState: StateFlow<MiBandSppTransport.WatchNavLinkState> = velaInstaller.navLinkState
     private val _bundledRpkInfo = MutableStateFlow(
         BundledRpkInfo(VelaQuickAppInstaller.BUNDLED_RPK_ASSET, 0, true)
     )
@@ -114,11 +116,15 @@ class BandNavRepository(private val appContext: Context) {
         val authKey: String,
         val targetMac: String,
         val interconnectPackageId: String,
-        val interconnectJsonPayload: String
+        val interconnectJsonPayload: String,
+        val sendNotificationBanner: Boolean
     )
 
     private var lastForwardedKey: String = ""
     private var lastForwardedTimeMs: Long = 0L
+    private var lastForwardedStepDistance: Int = -1
+    private var lastMilestoneStepId: String = ""
+    private val firedMilestonesForStep = mutableSetOf<Int>()
     private var lastReverseGeocodedPoint: GeoPoint? = null
     private val pendingSppNav = AtomicReference<PendingSppNav?>(null)
     private val sppNavWorkerRunning = AtomicBoolean(false)
@@ -206,13 +212,20 @@ class BandNavRepository(private val appContext: Context) {
             }
 
             if (_inAppNavigation.value.targetOutput == NavTargetOutput.WATCH_AND_PHONE) {
+                val upcoming = route.steps.getOrNull(stepIdx + 1)
                 publishInAppStepToBand(
+                    stepId = "inapp_$stepIdx",
                     maneuver = updatedStep.maneuver,
                     distanceMeters = turnDistDisplay,
                     instruction = updatedStep.instructionVi,
                     roadName = updatedStep.roadName,
                     remainingDistanceMeters = remainingDist,
-                    remainingSeconds = remainingSec
+                    remainingSeconds = remainingSec,
+                    etaClockText = etaClock,
+                    nextManeuver = upcoming?.maneuver,
+                    nextDistanceMeters = upcoming?.distanceMeters,
+                    speedLimitKmh = _inAppNavigation.value.speedLimitKmh,
+                    forceDispatch = stepAdvanced
                 )
             }
         }
@@ -331,14 +344,22 @@ class BandNavRepository(private val appContext: Context) {
             routeError = null
         )
         voiceGuide.speakTurn(firstDist, firstStep.instructionVi, current.voiceMuted)
+        lastMilestoneStepId = ""
+        firedMilestonesForStep.clear()
         if (current.targetOutput == NavTargetOutput.WATCH_AND_PHONE) {
+            val upcoming = route.steps.getOrNull(1)
             publishInAppStepToBand(
+                stepId = "inapp_0",
                 maneuver = firstStep.maneuver,
                 distanceMeters = firstDist,
                 instruction = firstStep.instructionVi,
                 roadName = firstStep.roadName,
                 remainingDistanceMeters = route.totalDistanceMeters,
                 remainingSeconds = route.totalDurationSeconds,
+                etaClockText = etaClock,
+                nextManeuver = upcoming?.maneuver,
+                nextDistanceMeters = upcoming?.distanceMeters,
+                speedLimitKmh = current.speedLimitKmh,
                 forceDispatch = true
             )
         }
@@ -388,8 +409,14 @@ class BandNavRepository(private val appContext: Context) {
         _currentNavigation.value = NavigationStep(isActive = false)
         mirrorNotifier.clearMirrorNotification()
         pendingSppNav.set(null)
-        velaInstaller.closeNavigationSession()
         lastForwardedKey = ""
+        lastForwardedStepDistance = -1
+        lastMilestoneStepId = ""
+        firedMilestonesForStep.clear()
+        val pkgId = _bundledRpkInfo.value.packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }
+        scope.launch(Dispatchers.IO) {
+            velaInstaller.stopNavigationAndCloseSession(pkgId)
+        }
         appendLog("BandNav Map", "Đã dừng chỉ dẫn trực tiếp", true)
     }
 
@@ -445,15 +472,55 @@ class BandNavRepository(private val appContext: Context) {
         return etaClockFormat.format(cal.time)
     }
 
+    /**
+     * BandNav 3-stage proximity vibration milestones before each turn:
+     * - 1 pulse at <= threshold (e.g. 200 m) or when a new turn step begins
+     * - 2 pulses at <= 100 m
+     * - 3 pulses at <= 50 m
+     * Returns 0 if already fired for this step+stage (so distance countdown ticks stay silent).
+     */
+    private fun computeVibrationPulses(
+        stepId: String,
+        distanceMeters: Int?,
+        prefs: BandNavPreferences,
+        isNewStepOrForced: Boolean
+    ): Int {
+        if (!prefs.vibrateOnTurn) return 0
+        val maxThreshold = prefs.interfaceConfig.vibrationDistance.thresholdMeters
+        if (maxThreshold <= 0) return 0
+
+        if (stepId != lastMilestoneStepId) {
+            lastMilestoneStepId = stepId
+            firedMilestonesForStep.clear()
+        }
+        val d = distanceMeters ?: return if (isNewStepOrForced && firedMilestonesForStep.add(-1)) 1 else 0
+        if (d > maxThreshold) {
+            return if (isNewStepOrForced && firedMilestonesForStep.add(999)) 1 else 0
+        }
+        return when {
+            d <= 50 && firedMilestonesForStep.add(50) -> 3
+            d <= 100 && firedMilestonesForStep.add(100) -> 2
+            d <= maxThreshold && firedMilestonesForStep.add(maxThreshold) -> 1
+            else -> 0
+        }
+    }
+
     private fun publishInAppStepToBand(
+        stepId: String,
         maneuver: ManeuverType,
         distanceMeters: Int,
         instruction: String,
         roadName: String,
         remainingDistanceMeters: Int,
         remainingSeconds: Int,
+        etaClockText: String,
+        nextManeuver: ManeuverType?,
+        nextDistanceMeters: Int?,
+        speedLimitKmh: Int,
         forceDispatch: Boolean = false
     ) {
+        val prefs = preferences.value
+        val vibPulses = computeVibrationPulses(stepId, distanceMeters, prefs, forceDispatch)
         val step = NavigationStep(
             maneuver = maneuver,
             distanceText = InAppRoutingEngine.formatDistanceVi(distanceMeters),
@@ -462,20 +529,31 @@ class BandNavRepository(private val appContext: Context) {
             roadName = roadName,
             etaText = InAppRoutingEngine.formatDurationVi(remainingSeconds),
             remainingDistance = InAppRoutingEngine.formatDistanceVi(remainingDistanceMeters),
+            etaClockText = etaClockText,
+            nextManeuver = nextManeuver,
+            nextDistanceText = nextDistanceMeters?.let { InAppRoutingEngine.formatDistanceVi(it) }.orEmpty(),
+            speedLimitKmh = speedLimitKmh,
+            vibrationPulses = vibPulses,
             isActive = true,
             isTestPayload = false
         )
         _currentNavigation.value = step
 
-        val prefs = preferences.value
         val dedupKey = "${step.maneuver.name}|${step.distanceText}|${step.instruction}"
         val now = System.currentTimeMillis()
-        if (!forceDispatch && dedupKey == lastForwardedKey && (now - lastForwardedTimeMs) < 4000L) {
-            return
-        }
+        val distDelta = if (lastForwardedStepDistance < 0) Int.MAX_VALUE else kotlin.math.abs(distanceMeters - lastForwardedStepDistance)
+        val shouldSendNow = forceDispatch ||
+            vibPulses > 0 ||
+            dedupKey != lastForwardedKey && (now - lastForwardedTimeMs) >= 1_800L ||
+            distDelta >= 25 ||
+            (now - lastForwardedTimeMs) >= 4_500L
+        if (!shouldSendNow) return
+
         lastForwardedKey = dedupKey
         lastForwardedTimeMs = now
-        dispatchStepToBand(step, prefs)
+        lastForwardedStepDistance = distanceMeters
+        val importantBanner = forceDispatch || vibPulses > 0
+        dispatchStepToBand(step, prefs, importantTurnBanner = importantBanner)
     }
 
     fun setListenerServiceBound(bound: Boolean) {
@@ -485,20 +563,31 @@ class BandNavRepository(private val appContext: Context) {
         }
     }
 
-    fun onGoogleMapsNavigationUpdate(step: NavigationStep) {
+    fun onGoogleMapsNavigationUpdate(rawStep: NavigationStep) {
+        val prefs = preferences.value
+        val stepId = "gmaps_${rawStep.maneuver.name}_${rawStep.roadName.ifBlank { rawStep.instruction }}"
+        val isStepChange = stepId != lastMilestoneStepId
+        val vibPulses = computeVibrationPulses(stepId, rawStep.distanceMeters, prefs, isStepChange)
+        val step = rawStep.copy(
+            vibrationPulses = vibPulses,
+            etaClockText = rawStep.etaClockText.ifBlank {
+                // Estimate clock if Google Maps ETA text has minutes (e.g., "8 phút" or "12 min")
+                val mins = Regex("(\\d+)\\s*(?:phút|phut|min)").find(rawStep.etaText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (mins != null) computeEtaClock(mins * 60) else ""
+            }
+        )
         _currentNavigation.value = step
 
-        val prefs = preferences.value
         val dedupKey = "${step.maneuver.name}|${step.distanceText}|${step.instruction}"
         val now = System.currentTimeMillis()
-        // Throttle identical updates within 4 seconds so the Mi Band 11 doesn't buzz repeatedly
-        if (!step.isTestPayload && dedupKey == lastForwardedKey && (now - lastForwardedTimeMs) < 4000L) {
+        // Allow smooth 2s countdown updates while avoiding duplicate identical bursts
+        if (!step.isTestPayload && !isStepChange && vibPulses == 0 && dedupKey == lastForwardedKey && (now - lastForwardedTimeMs) < 3_500L) {
             return
         }
         lastForwardedKey = dedupKey
         lastForwardedTimeMs = now
 
-        dispatchStepToBand(step, prefs)
+        dispatchStepToBand(step, prefs, importantTurnBanner = isStepChange || vibPulses > 0)
     }
 
     fun onGoogleMapsNavigationEnded() {
@@ -507,33 +596,53 @@ class BandNavRepository(private val appContext: Context) {
             _currentNavigation.value = NavigationStep(isActive = false)
             mirrorNotifier.clearMirrorNotification()
             pendingSppNav.set(null)
-            velaInstaller.closeNavigationSession()
             lastForwardedKey = ""
+            lastForwardedStepDistance = -1
+            lastMilestoneStepId = ""
+            firedMilestonesForStep.clear()
+            val pkgId = _bundledRpkInfo.value.packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }
+            scope.launch(Dispatchers.IO) {
+                velaInstaller.stopNavigationAndCloseSession(pkgId)
+            }
             appendLog("Google Maps", "Đã kết thúc phiên dẫn đường", true)
         }
     }
 
     fun sendTestNavigationStep() {
+        val eta8 = computeEtaClock(8 * 60)
+        val eta5 = computeEtaClock(5 * 60)
+        val eta11 = computeEtaClock(11 * 60)
+        val eta6 = computeEtaClock(6 * 60)
         val sampleSteps = listOf(
             NavigationStep(
                 maneuver = ManeuverType.RIGHT,
                 distanceText = "120 m",
                 distanceMeters = 120,
                 instruction = "Rẽ phải vào đường Lê Lợi",
-                roadName = "Lê Lợi",
+                roadName = "Đường Lê Lợi",
                 etaText = "8 phút",
                 remainingDistance = "2,4 km",
+                etaClockText = eta8,
+                nextManeuver = ManeuverType.LEFT,
+                nextDistanceText = "80 m",
+                speedLimitKmh = 50,
+                vibrationPulses = 2,
                 isActive = true,
                 isTestPayload = true
             ),
             NavigationStep(
                 maneuver = ManeuverType.LEFT,
-                distanceText = "80 m",
-                distanceMeters = 80,
+                distanceText = "50 m",
+                distanceMeters = 50,
                 instruction = "Rẽ trái vào Nguyễn Huệ",
-                roadName = "Nguyễn Huệ",
+                roadName = "Đường Nguyễn Huệ",
                 etaText = "5 phút",
                 remainingDistance = "1,1 km",
+                etaClockText = eta5,
+                nextManeuver = ManeuverType.STRAIGHT,
+                nextDistanceText = "300 m",
+                speedLimitKmh = 40,
+                vibrationPulses = 3,
                 isActive = true,
                 isTestPayload = true
             ),
@@ -545,6 +654,11 @@ class BandNavRepository(private val appContext: Context) {
                 roadName = "Vòng xuyến Ngã 6",
                 etaText = "11 phút",
                 remainingDistance = "3,6 km",
+                etaClockText = eta11,
+                nextManeuver = ManeuverType.RIGHT,
+                nextDistanceText = "150 m",
+                speedLimitKmh = 50,
+                vibrationPulses = 1,
                 isActive = true,
                 isTestPayload = true
             ),
@@ -553,9 +667,14 @@ class BandNavRepository(private val appContext: Context) {
                 distanceText = "450 m",
                 distanceMeters = 450,
                 instruction = "Tiếp tục đi thẳng trên Hai Bà Trưng",
-                roadName = "Hai Bà Trưng",
+                roadName = "Đường Hai Bà Trưng",
                 etaText = "6 phút",
                 remainingDistance = "1,8 km",
+                etaClockText = eta6,
+                nextManeuver = ManeuverType.U_TURN,
+                nextDistanceText = "100 m",
+                speedLimitKmh = 60,
+                vibrationPulses = 1,
                 isActive = true,
                 isTestPayload = true
             )
@@ -563,7 +682,25 @@ class BandNavRepository(private val appContext: Context) {
         val nextIndex = ((_syncLogs.value.size) % sampleSteps.size)
         val step = sampleSteps[nextIndex]
         _currentNavigation.value = step
-        dispatchStepToBand(step, preferences.value)
+        dispatchStepToBand(step, preferences.value, importantTurnBanner = true)
+    }
+
+    suspend fun connectWatchNavChannel(): Boolean {
+        val prefs = preferences.value
+        val targetMac = when (val c = connectionState.value) {
+            is BleConnectionState.Connected -> c.address
+            is BleConnectionState.CompanionBridge -> c.address
+            else -> prefs.lastDeviceAddress
+        }.orEmpty()
+        return velaInstaller.ensureLiveNavConnected(
+            authKeyHex = prefs.xiaomiAuthKey,
+            targetMacAddress = targetMac
+        )
+    }
+
+    fun disconnectWatchNavChannel() {
+        pendingSppNav.set(null)
+        velaInstaller.closeNavigationSession()
     }
 
     fun renderPreviewFrameNow(): RenderedBandFrame {
@@ -586,13 +723,17 @@ class BandNavRepository(private val appContext: Context) {
         return frame
     }
 
-    private fun dispatchStepToBand(step: NavigationStep, prefs: BandNavPreferences) {
+    private fun dispatchStepToBand(
+        step: NavigationStep,
+        prefs: BandNavPreferences,
+        importantTurnBanner: Boolean = true
+    ) {
         val (title, body) = MapsNotificationParser.formatForBand(
             step = step,
             stripDiacritics = prefs.stripDiacritics
         )
 
-        // Render live bitmap frame for Vela QuickApp (.rpk) display
+        // Render live bitmap frame + compact BandNav JSON payload for Vela QuickApp (.rpk)
         val frame = BandMapFrameRenderer.renderFrame(
             step = step,
             config = prefs.interfaceConfig,
@@ -604,7 +745,7 @@ class BandNavRepository(private val appContext: Context) {
         val vibThreshold = prefs.interfaceConfig.vibrationDistance.thresholdMeters
         val shouldVibrateStrong = prefs.vibrateOnTurn &&
             vibThreshold > 0 &&
-            (step.distanceMeters == null || step.distanceMeters <= vibThreshold)
+            (step.vibrationPulses > 0 || step.distanceMeters == null || step.distanceMeters <= vibThreshold)
 
         val targetMac = when (val c = connectionState.value) {
             is BleConnectionState.Connected -> c.address
@@ -615,9 +756,12 @@ class BandNavRepository(private val appContext: Context) {
             velaInstaller.isValidAuthKey(prefs.xiaomiAuthKey) &&
             targetMac.isNotBlank()
 
-        val navSubTitle = listOf(step.etaText, step.remainingDistance)
+        val navSubTitle = listOf(step.etaText, step.remainingDistance, step.etaClockText)
             .filter { it.isNotBlank() }
             .joinToString(" • ")
+
+        val isWatchHudHandshaked = watchNavLinkState.value is MiBandSppTransport.WatchNavLinkState.WatchAppLinked
+        val sendBannerOverSpp = importantTurnBanner || !isWatchHudHandshaked
 
         var bleSent = false
         var mirrorSent = false
@@ -635,18 +779,21 @@ class BandNavRepository(private val appContext: Context) {
                             authKey = prefs.xiaomiAuthKey,
                             targetMac = targetMac,
                             interconnectPackageId = targetPkgId,
-                            interconnectJsonPayload = frame.compactVelaJson
+                            interconnectJsonPayload = frame.compactVelaJson,
+                            sendNotificationBanner = sendBannerOverSpp
                         )
                     )
                 }
                 if (connectionState.value is BleConnectionState.Connected) {
                     bleSent = bleManager.sendDirectNavigationAlert(title, body, shouldVibrateStrong)
                 }
-                mirrorSent = mirrorNotifier.postMirrorNavigationNotification(title, body)
-                if (mirrorSent) {
-                    appendLog("Mi Fitness Bridge", "Đã phát: $title — $body", true)
-                } else if (!bleSent && !canPushVelaSpp) {
-                    appendLog("Cầu nối", "Cần bật quyền thông báo hoặc nạp AuthKey Mi Fitness để truyền chỉ dẫn", false)
+                if (importantTurnBanner) {
+                    mirrorSent = mirrorNotifier.postMirrorNavigationNotification(title, body)
+                    if (mirrorSent) {
+                        appendLog("Mi Fitness Bridge", "Đã phát: $title — $body", true)
+                    } else if (!bleSent && !canPushVelaSpp) {
+                        appendLog("Cầu nối", "Cần bật quyền thông báo hoặc nạp AuthKey Mi Fitness để truyền chỉ dẫn", false)
+                    }
                 }
             }
 
@@ -660,7 +807,8 @@ class BandNavRepository(private val appContext: Context) {
                             authKey = prefs.xiaomiAuthKey,
                             targetMac = targetMac,
                             interconnectPackageId = targetPkgId,
-                            interconnectJsonPayload = frame.compactVelaJson
+                            interconnectJsonPayload = frame.compactVelaJson,
+                            sendNotificationBanner = sendBannerOverSpp
                         )
                     )
                 }
@@ -675,12 +823,14 @@ class BandNavRepository(private val appContext: Context) {
             }
 
             DeliveryMode.MI_FITNESS_MIRROR -> {
-                mirrorSent = mirrorNotifier.postMirrorNavigationNotification(title, body)
-                appendLog(
-                    "Mi Fitness Bridge",
-                    if (mirrorSent) "Đã gửi tới Mi Fitness: $title" else "Thiếu quyền POST_NOTIFICATIONS",
-                    mirrorSent
-                )
+                if (importantTurnBanner) {
+                    mirrorSent = mirrorNotifier.postMirrorNavigationNotification(title, body)
+                    appendLog(
+                        "Mi Fitness Bridge",
+                        if (mirrorSent) "Đã gửi tới Mi Fitness: $title" else "Thiếu quyền POST_NOTIFICATIONS",
+                        mirrorSent
+                    )
+                }
             }
         }
 
@@ -703,7 +853,8 @@ class BandNavRepository(private val appContext: Context) {
                         authKeyHex = next.authKey,
                         targetMacAddress = next.targetMac,
                         interconnectPackageId = next.interconnectPackageId,
-                        interconnectJsonPayload = next.interconnectJsonPayload
+                        interconnectJsonPayload = next.interconnectJsonPayload,
+                        sendNotificationBanner = next.sendNotificationBanner
                     )
                 }
             } finally {

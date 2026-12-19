@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface RpkInstallState {
@@ -34,7 +35,7 @@ data class BundledRpkInfo(
     val fileName: String,
     val sizeBytes: Int,
     val available: Boolean,
-    val versionName: String = "1.4.3",
+    val versionName: String = "1.4.4",
     val versionCode: Int? = null,
     val packageId: String = "com.aistudio.bandnav.mxbvkp"
 ) {
@@ -113,6 +114,55 @@ class VelaQuickAppInstaller(
 
     private val sppTransport = MiBandSppTransport(context, onLog)
     private val navUidGen = AtomicInteger(1001)
+    private val blePausedForLiveNav = AtomicBoolean(false)
+
+    val navLinkState: StateFlow<MiBandSppTransport.WatchNavLinkState> = sppTransport.navLinkState
+
+    private suspend fun yieldBleIfNeededForLiveNav() {
+        if (!sppTransport.isLiveNavSessionAlive()) {
+            val paused = bleManager.pauseBleForSpp()
+            if (paused) {
+                blePausedForLiveNav.set(true)
+                delay(650L)
+            }
+        }
+    }
+
+    private fun restoreBleIfPausedForLiveNav() {
+        if (blePausedForLiveNav.compareAndSet(true, false)) {
+            bleManager.resumeBleAfterSpp(autoReconnect = true)
+        }
+    }
+
+    suspend fun ensureLiveNavConnected(
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ): Boolean {
+        val currentInstall = _installState.value
+        if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
+            return false
+        }
+        val cleanedKey = authKeyHex.trim().replace(" ", "")
+        if (!isValidAuthKey(cleanedKey)) return false
+
+        val conn = bleManager.connectionState.value
+        val resolvedMac = when (conn) {
+            is BleConnectionState.Connected -> conn.address
+            is BleConnectionState.CompanionBridge -> conn.address
+            else -> targetMacAddress?.trim().orEmpty()
+        }
+        if (resolvedMac.isBlank()) return false
+
+        yieldBleIfNeededForLiveNav()
+        val ok = sppTransport.ensureLiveNavSessionOpen(
+            macAddress = resolvedMac,
+            authKeyHex = cleanedKey
+        )
+        if (!ok) {
+            restoreBleIfPausedForLiveNav()
+        }
+        return ok
+    }
 
     suspend fun sendDirectNavigationOverSpp(
         title: String,
@@ -121,7 +171,8 @@ class VelaQuickAppInstaller(
         authKeyHex: String,
         targetMacAddress: String? = null,
         interconnectPackageId: String? = null,
-        interconnectJsonPayload: String? = null
+        interconnectJsonPayload: String? = null,
+        sendNotificationBanner: Boolean = true
     ): Boolean {
         val currentInstall = _installState.value
         if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
@@ -138,8 +189,9 @@ class VelaQuickAppInstaller(
         }
         if (resolvedMac.isBlank()) return false
 
+        yieldBleIfNeededForLiveNav()
         val uid = navUidGen.getAndIncrement() and 0x7FFFFFFF
-        return sppTransport.sendNavigationAlertOverSpp(
+        val ok = sppTransport.sendNavigationAlertOverSpp(
             macAddress = resolvedMac,
             authKeyHex = cleanedKey,
             title = title,
@@ -147,12 +199,23 @@ class VelaQuickAppInstaller(
             subTitle = subTitle,
             uid = uid,
             interconnectPackageId = interconnectPackageId,
-            interconnectJsonPayload = interconnectJsonPayload
+            interconnectJsonPayload = interconnectJsonPayload,
+            sendNotificationBanner = sendNotificationBanner
         )
+        if (!ok && !sppTransport.isLiveNavSessionAlive()) {
+            restoreBleIfPausedForLiveNav()
+        }
+        return ok
+    }
+
+    suspend fun stopNavigationAndCloseSession(packageId: String = "com.aistudio.bandnav.mxbvkp") {
+        sppTransport.sendStopNavigationOverSpp(packageId)
+        restoreBleIfPausedForLiveNav()
     }
 
     fun closeNavigationSession() {
         sppTransport.closeLiveNavSession()
+        restoreBleIfPausedForLiveNav()
     }
 
     suspend fun installBundledRpkOverBle(

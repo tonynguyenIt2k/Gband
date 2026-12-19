@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BandNavApplication
 import com.example.BuildConfig
 import com.example.ble.BundledRpkInfo
+import com.example.ble.MiBandSppTransport
 import com.example.ble.RenderedBandFrame
 import com.example.ble.RpkInstallState
 import com.example.ble.WatchAppsState
@@ -83,6 +84,7 @@ data class BandNavUiState(
     val latestRenderedFrame: RenderedBandFrame? = null,
     val rpkInstallState: RpkInstallState = RpkInstallState.Idle,
     val watchAppsState: WatchAppsState = WatchAppsState.Idle,
+    val watchNavLinkState: MiBandSppTransport.WatchNavLinkState = MiBandSppTransport.WatchNavLinkState.Disconnected,
     val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false),
     val lastBleError: String? = null,
     val miFitnessLogResult: MiFitnessLogParseResult = MiFitnessLogParseResult.Idle
@@ -125,7 +127,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         _miFitnessLogResult,
         repo.inAppNavigation,
         repo.bundledRpkInfo,
-        repo.watchAppsState
+        repo.watchAppsState,
+        repo.watchNavLinkState
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -141,7 +144,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             miFitnessLogResult = values[10] as MiFitnessLogParseResult,
             inAppNavigation = values[11] as InAppNavigationState,
             bundledRpkInfo = values[12] as BundledRpkInfo,
-            watchAppsState = values[13] as WatchAppsState
+            watchAppsState = values[13] as WatchAppsState,
+            watchNavLinkState = values[14] as MiBandSppTransport.WatchNavLinkState
         )
     }
 
@@ -164,6 +168,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             latestRenderedFrame = sec.latestRenderedFrame,
             rpkInstallState = sec.rpkInstallState,
             watchAppsState = sec.watchAppsState,
+            watchNavLinkState = sec.watchNavLinkState,
             bundledRpkInfo = sec.bundledRpkInfo,
             lastBleError = sec.lastBleError,
             miFitnessLogResult = sec.miFitnessLogResult
@@ -199,7 +204,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val miFitnessLogResult: MiFitnessLogParseResult,
         val inAppNavigation: InAppNavigationState,
         val bundledRpkInfo: BundledRpkInfo,
-        val watchAppsState: WatchAppsState
+        val watchAppsState: WatchAppsState,
+        val watchNavLinkState: MiBandSppTransport.WatchNavLinkState
     )
 
     init {
@@ -412,6 +418,21 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun sendTestNavigationStep() {
         repo.sendTestNavigationStep()
+    }
+
+    fun toggleLiveWatchNavChannel(onResult: (Boolean) -> Unit = {}) {
+        val current = uiState.value.watchNavLinkState
+        if (current is MiBandSppTransport.WatchNavLinkState.SppReady ||
+            current is MiBandSppTransport.WatchNavLinkState.WatchAppLinked
+        ) {
+            repo.disconnectWatchNavChannel()
+            onResult(false)
+        } else {
+            viewModelScope.launch {
+                val ok = repo.connectWatchNavChannel()
+                onResult(ok)
+            }
+        }
     }
 
     fun setDeliveryMode(mode: DeliveryMode) {

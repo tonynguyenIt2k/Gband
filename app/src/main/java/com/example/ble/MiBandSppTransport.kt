@@ -8,6 +8,9 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,6 +24,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Implements the Xiaomi Vela-v5 / MiWear Bluetooth Classic RFCOMM / SPP transport with:
@@ -70,6 +74,22 @@ class MiBandSppTransport(
         data class Failed(val diagnostic: String) : WatchAppsResult
     }
 
+    sealed interface WatchNavLinkState {
+        data object Disconnected : WatchNavLinkState
+        data object Connecting : WatchNavLinkState
+        data class SppReady(val transportLabel: String) : WatchNavLinkState
+        data class WatchAppLinked(
+            val transportLabel: String,
+            val envelopeSummary: String
+        ) : WatchNavLinkState
+    }
+
+    private data class WatchPbReply(
+        val packetType: Int?,
+        val packetId: Int?,
+        val plaintext: ByteArray
+    )
+
     private class AuthenticatedSppSession(
         val macAddress: String,
         val transportLabel: String,
@@ -85,18 +105,35 @@ class MiBandSppTransport(
         var rxEncCounter: Int,
         val seenRxSignatures: HashSet<String>
     ) {
-        fun isAlive(): Boolean = try {
+        val writeLock = Any()
+        val ackQueue = LinkedBlockingQueue<Int>()
+        val replyQueue = LinkedBlockingQueue<WatchPbReply>()
+        val closed = AtomicBoolean(false)
+        @Volatile
+        var rxLoopRunning: Boolean = false
+        @Volatile
+        var rxThread: Thread? = null
+
+        fun isAlive(): Boolean = !closed.get() && try {
             socket.isConnected
         } catch (_: Exception) {
             false
         }
 
         fun closeQuietly() {
+            closed.set(true)
+            rxLoopRunning = false
             try {
                 socket.close()
             } catch (_: Exception) {
                 // Safe close
             }
+            try {
+                rxThread?.interrupt()
+            } catch (_: Exception) {
+                // Safe ignore
+            }
+            rxThread = null
         }
     }
 
@@ -108,6 +145,19 @@ class MiBandSppTransport(
     private val sppMutex = Mutex()
     @Volatile
     private var liveNavSession: AuthenticatedSppSession? = null
+    @Volatile
+    private var learnedEnvelope: XiaomiVelaProto.LearnedInterconnectEnvelope? = null
+    @Volatile
+    private var cachedWatchAppSha: ByteArray = ByteArray(0)
+    @Volatile
+    private var lastActiveInterconnectJson: String? = null
+    @Volatile
+    private var lastInterconnectPkgId: String = "com.aistudio.bandnav.mxbvkp"
+    @Volatile
+    private var lastHandshakeLoggedAtMs: Long = 0L
+
+    private val _navLinkState = MutableStateFlow<WatchNavLinkState>(WatchNavLinkState.Disconnected)
+    val navLinkState: StateFlow<WatchNavLinkState> = _navLinkState.asStateFlow()
 
     private val bluetoothAdapter: BluetoothAdapter?
         get() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -115,7 +165,153 @@ class MiBandSppTransport(
     fun closeLiveNavSession() {
         val current = liveNavSession
         liveNavSession = null
+        lastActiveInterconnectJson = null
         current?.closeQuietly()
+        _navLinkState.value = WatchNavLinkState.Disconnected
+    }
+
+    fun isLiveNavSessionAlive(): Boolean = liveNavSession?.isAlive() == true
+
+    private fun writeFrameLocked(active: AuthenticatedSppSession, frame: ByteArray, label: String) {
+        synchronized(active.writeLock) {
+            safeWriteFrame(active.socket, active.out, frame, label)
+        }
+    }
+
+    private fun startLiveSessionReader(active: AuthenticatedSppSession) {
+        if (active.rxLoopRunning) return
+        active.rxLoopRunning = true
+        val t = Thread({
+            while (!active.closed.get() && active.isAlive()) {
+                when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, 450L)) {
+                    is XiaomiVelaProto.FrameReadResult.Timeout -> continue
+                    is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
+                        active.closed.set(true)
+                        if (liveNavSession === active) {
+                            liveNavSession = null
+                            _navLinkState.value = WatchNavLinkState.Disconnected
+                        }
+                        break
+                    }
+                    is XiaomiVelaProto.FrameReadResult.Frame -> {
+                        val f = res.frame
+                        if (f.type == XiaomiVelaProto.FRAME_ACK) {
+                            active.ackQueue.offer(f.seq and 0xFF)
+                        } else if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                            try {
+                                writeFrameLocked(active, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(LiveRx)")
+                            } catch (_: IOException) {
+                                active.closed.set(true)
+                                break
+                            }
+                            val l2Channel = f.body[0]
+                            val opcode = f.body[1]
+                            val rawPayload = f.body.copyOfRange(2, f.body.size)
+                            val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                            val isNew = synchronized(active.seenRxSignatures) {
+                                active.seenRxSignatures.add(sig)
+                            }
+                            if (!isNew) continue
+
+                            val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                                opcode = opcode,
+                                rawPayload = rawPayload,
+                                frameSeq = f.seq,
+                                sessionKeys = active.sessionKeys,
+                                lockedMode = active.lockedCipherMode,
+                                expectedCounter = active.rxEncCounter
+                            )
+                            val inspectedBytes = if (dec.verified) dec.plaintext else rawPayload
+                            if (dec.verified) {
+                                active.rxEncCounter = maxOf(active.rxEncCounter + 1, dec.counterUsed + 1)
+                                if (dec.mode != null && active.lockedCipherMode == null) {
+                                    active.lockedCipherMode = dec.mode
+                                    active.activeCipherMode = dec.mode
+                                }
+                                active.replyQueue.offer(WatchPbReply(dec.packetType, dec.packetId, dec.plaintext))
+                            }
+
+                            // Auto-discover BandNav 11 QuickApp @system.interconnect handshake envelope!
+                            val incomingIc = XiaomiVelaProto.inspectIncomingInterconnectPacket(l2Channel, inspectedBytes)
+                            if (incomingIc != null) {
+                                val prevEnv = learnedEnvelope
+                                learnedEnvelope = incomingIc.envelope
+                                _navLinkState.value = WatchNavLinkState.WatchAppLinked(
+                                    transportLabel = active.transportLabel,
+                                    envelopeSummary = incomingIc.envelope.describe()
+                                )
+                                val now = System.currentTimeMillis()
+                                if (prevEnv == null || (now - lastHandshakeLoggedAtMs) > 15_000L) {
+                                    lastHandshakeLoggedAtMs = now
+                                    onLog(
+                                        "Vela IC",
+                                        "BandNav 11 trên đồng hồ đã bắt tay (${incomingIc.envelope.describe()})!",
+                                        true
+                                    )
+                                }
+                                // Immediately push the active navigation HUD frame back on hello/tap!
+                                val pendingJson = lastActiveInterconnectJson
+                                if (!pendingJson.isNullOrBlank() && incomingIc.jsonText.contains("hello")) {
+                                    try {
+                                        val (ch, pkt) = XiaomiVelaProto.buildInterconnectFromTemplate(
+                                            template = incomingIc.envelope,
+                                            packageId = lastInterconnectPkgId,
+                                            payloadBytes = pendingJson.toByteArray(Charsets.UTF_8)
+                                        )
+                                        sendEncryptedFrameAsync(active, ch, pkt, "NavReplay")
+                                    } catch (_: Exception) {
+                                        // Best-effort instant replay
+                                    }
+                                }
+                            } else if (dec.verified && (
+                                    dec.packetType == XiaomiVelaProto.PACKET_TYPE_INTERCONNECT ||
+                                        dec.packetType == XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP ||
+                                        dec.packetType == XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY
+                                    )
+                            ) {
+                                onLog(
+                                    "Vela IC",
+                                    "Phản hồi đồng hồ (ch=${l2Channel.toInt() and 0xFF}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 28)}",
+                                    true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            active.rxLoopRunning = false
+        }, "BandNav-SppLiveRx")
+        t.isDaemon = true
+        active.rxThread = t
+        t.start()
+    }
+
+    private fun sendEncryptedFrameAsync(
+        active: AuthenticatedSppSession,
+        channel: Byte,
+        plaintextPayload: ByteArray,
+        label: String
+    ): Int {
+        val seq: Int
+        val frame: ByteArray
+        synchronized(active.writeLock) {
+            seq = active.txSeq++
+            val encCtr = active.txEncCounter++
+            val encPayload = XiaomiVelaProto.encryptDataPayload(
+                mode = active.activeCipherMode,
+                sessionKeys = active.sessionKeys,
+                plaintext = plaintextPayload,
+                counter = encCtr
+            )
+            frame = XiaomiVelaProto.buildDataFrame(
+                seq = seq,
+                channel = channel,
+                opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+                payload = encPayload
+            )
+            safeWriteFrame(active.socket, active.out, frame, "$label(seq=$seq)")
+        }
+        return seq and 0xFF
     }
 
     private data class PbSendOutcome(
@@ -128,25 +324,55 @@ class MiBandSppTransport(
         active: AuthenticatedSppSession,
         plaintextProto: ByteArray,
         label: String,
+        channel: Byte = XiaomiVelaProto.CHANNEL_PB,
         expectedReplyType: Int? = null,
-        waitTimeoutMs: Long = 1_500L
+        waitTimeoutMs: Long = 1_400L,
+        waitForWatchReplyMs: Long = 0L
     ): PbSendOutcome {
-        val seq = active.txSeq++
-        val encCtr = active.txEncCounter++
-        val encPayload = XiaomiVelaProto.encryptDataPayload(
-            mode = active.activeCipherMode,
-            sessionKeys = active.sessionKeys,
-            plaintext = plaintextProto,
-            counter = encCtr
-        )
-        val frame = XiaomiVelaProto.buildDataFrame(
-            seq = seq,
-            channel = XiaomiVelaProto.CHANNEL_PB,
-            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
-            payload = encPayload
-        )
-        safeWriteFrame(active.socket, active.out, frame, "$label(seq=$seq)")
+        if (active.rxLoopRunning) {
+            active.ackQueue.clear()
+            active.replyQueue.clear()
+            val expectedSeq = try {
+                sendEncryptedFrameAsync(active, channel, plaintextProto, label)
+            } catch (_: IOException) {
+                active.closed.set(true)
+                return PbSendOutcome(acked = false, socketDied = true)
+            }
 
+            var acked = false
+            var replyInfo: String? = null
+            val deadline = System.currentTimeMillis() + waitTimeoutMs
+            while (System.currentTimeMillis() < deadline && active.isAlive()) {
+                val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(30L)
+                val ackSeq = active.ackQueue.poll(minOf(rem, 90L), TimeUnit.MILLISECONDS)
+                if (ackSeq != null && ackSeq == expectedSeq) {
+                    acked = true
+                    break
+                }
+                val reply = active.replyQueue.poll()
+                if (reply != null && expectedReplyType != null && reply.packetType == expectedReplyType) {
+                    acked = true
+                    replyInfo = "type=${reply.packetType},id=${reply.packetId}"
+                    break
+                }
+            }
+
+            if (acked && replyInfo == null && waitForWatchReplyMs > 0L && active.isAlive()) {
+                val replyDeadline = System.currentTimeMillis() + waitForWatchReplyMs
+                while (System.currentTimeMillis() < replyDeadline && active.isAlive()) {
+                    val rem = (replyDeadline - System.currentTimeMillis()).coerceAtLeast(25L)
+                    val reply = active.replyQueue.poll(minOf(rem, 60L), TimeUnit.MILLISECONDS)
+                    if (reply != null && (expectedReplyType == null || reply.packetType == expectedReplyType)) {
+                        replyInfo = "type=${reply.packetType},id=${reply.packetId}"
+                        break
+                    }
+                }
+            }
+            return PbSendOutcome(acked = acked, socketDied = !active.isAlive(), watchReplyInfo = replyInfo)
+        }
+
+        // Direct synchronous read path (for one-shot non-reader sessions)
+        val seq = sendEncryptedFrameAsync(active, channel, plaintextProto, label)
         var acked = false
         var socketDied = false
         var replyInfo: String? = null
@@ -161,10 +387,10 @@ class MiBandSppTransport(
                 XiaomiVelaProto.FrameReadResult.Timeout -> break
                 is XiaomiVelaProto.FrameReadResult.Frame -> {
                     val f = res.frame
-                    if (f.type == XiaomiVelaProto.FRAME_ACK && f.seq == (seq and 0xFF)) {
+                    if (f.type == XiaomiVelaProto.FRAME_ACK && f.seq == seq) {
                         acked = true
                     } else if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
-                        safeWriteFrame(active.socket, active.out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(WatchData)")
+                        writeFrameLocked(active, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(WatchData)")
                         val rawPayload = f.body.copyOfRange(2, f.body.size)
                         val sig = "${f.seq}:${rawPayload.contentHashCode()}"
                         if (active.seenRxSignatures.add(sig)) {
@@ -195,12 +421,65 @@ class MiBandSppTransport(
         return PbSendOutcome(acked = acked, socketDied = socketDied, watchReplyInfo = replyInfo)
     }
 
+    private fun attachLiveNavSession(session: AuthenticatedSppSession) {
+        liveNavSession = session
+        startLiveSessionReader(session)
+        val env = learnedEnvelope
+        _navLinkState.value = if (env != null) {
+            WatchNavLinkState.WatchAppLinked(session.transportLabel, env.describe())
+        } else {
+            WatchNavLinkState.SppReady(session.transportLabel)
+        }
+    }
+
     /**
-     * Pushes a turn-by-turn navigation update directly to Xiaomi Smart Band 11 over the verified
+     * Opens and authenticates the persistent bidirectional Vela-v5 SPP navigation channel so the
+     * phone immediately listens for BandNav 11 QuickApp `hello` handshakes and delivers turns with
+     * zero reconnect delay.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun ensureLiveNavSessionOpen(
+        macAddress: String,
+        authKeyHex: String
+    ): Boolean = sppMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val existing = liveNavSession
+            if (existing != null && existing.macAddress.equals(macAddress, ignoreCase = true) && existing.isAlive()) {
+                return@withContext true
+            }
+            closeLiveNavSession()
+            _navLinkState.value = WatchNavLinkState.Connecting
+            when (val authRes = openAndAuthenticateSpp(
+                macAddress = macAddress,
+                authKeyHex = authKeyHex,
+                onStatus = { _, _ -> },
+                verboseLogs = false
+            )) {
+                is SppAuthResult.Ready -> {
+                    attachLiveNavSession(authRes.session)
+                    onLog(
+                        "Vela NAV",
+                        "Đã mở kênh SPP dẫn đường trực tiếp (${authRes.session.transportLabel}) — mở BandNav 11 trên đồng hồ để đồng bộ",
+                        true
+                    )
+                    true
+                }
+                is SppAuthResult.Failed -> {
+                    _navLinkState.value = WatchNavLinkState.Disconnected
+                    onLog("Vela NAV", "Chưa mở được kênh SPP chỉ dẫn: ${authRes.diagnostic}", false)
+                    false
+                }
+            }
+        }
+    }
+
+    /**
+     * Pushes a turn-by-turn navigation update directly to Xiaomi Smart Band 11 over the persistent
      * encrypted Vela-v5 SPP channel:
-     * 1. Direct watch notification (`WearPacket { type=7 NOTIFICATION, id=0 }`) for instant watchface pop-up + vibration
-     * 2. Compact JSON `nav_frame` Interconnect payload (`type=26` / `type=20 sub=4`) addressed to `BandNav 11` QuickApp
-     *    so the open full-screen map HUD on Band 11 updates live in real time.
+     * 1. Compact JSON `nav_frame` Interconnect payload addressed to `BandNav 11` QuickApp
+     *    (using the watch-learned wire envelope once `hello` is received, or multi-format Vela-v5 probing).
+     * 2. Direct watch notification (`WearPacket { type=7 NOTIFICATION, id=0 }`) when [sendNotificationBanner]
+     *    is true (turn changes, milestones, or when the watch QuickApp is not yet handshaked).
      */
     @SuppressLint("MissingPermission")
     suspend fun sendNavigationAlertOverSpp(
@@ -211,17 +490,24 @@ class MiBandSppTransport(
         subTitle: String = "",
         uid: Int = 1001,
         interconnectPackageId: String? = null,
-        interconnectJsonPayload: String? = null
+        interconnectJsonPayload: String? = null,
+        sendNotificationBanner: Boolean = true
     ): Boolean = sppMutex.withLock {
         withContext(Dispatchers.IO) {
+            val targetPkg = interconnectPackageId?.takeIf { it.isNotBlank() } ?: "com.aistudio.bandnav.mxbvkp"
+            val jsonStr = interconnectJsonPayload?.takeIf { it.isNotBlank() }
+            val jsonBytes = jsonStr?.toByteArray(Charsets.UTF_8)
+            if (jsonStr != null) {
+                lastActiveInterconnectJson = jsonStr
+                lastInterconnectPkgId = targetPkg
+            }
+
             val notifProto = XiaomiVelaProto.buildDirectNotificationPacket(
                 title = title,
                 body = body,
                 subTitle = subTitle,
                 uid = uid
             )
-            val targetPkg = interconnectPackageId?.takeIf { it.isNotBlank() } ?: "com.aistudio.bandnav.mxbvkp"
-            val jsonBytes = interconnectJsonPayload?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
 
             for (attempt in 1..2) {
                 var session = liveNavSession
@@ -231,6 +517,7 @@ class MiBandSppTransport(
 
                 if (!reused) {
                     closeLiveNavSession()
+                    _navLinkState.value = WatchNavLinkState.Connecting
                     when (val authRes = openAndAuthenticateSpp(
                         macAddress = macAddress,
                         authKeyHex = authKeyHex,
@@ -239,9 +526,10 @@ class MiBandSppTransport(
                     )) {
                         is SppAuthResult.Ready -> {
                             session = authRes.session
-                            liveNavSession = session
+                            attachLiveNavSession(session)
                         }
                         is SppAuthResult.Failed -> {
+                            _navLinkState.value = WatchNavLinkState.Disconnected
                             onLog("Vela NAV", "Chưa mở được kênh SPP chỉ dẫn: ${authRes.diagnostic}", false)
                             return@withContext false
                         }
@@ -250,55 +538,94 @@ class MiBandSppTransport(
 
                 val active = session ?: return@withContext false
                 val sentOk = try {
-                    val notifOutcome = sendEncryptedPbPacket(
-                        active = active,
-                        plaintextProto = notifProto,
-                        label = "NavNotify",
-                        expectedReplyType = XiaomiVelaProto.PACKET_TYPE_NOTIFICATION,
-                        waitTimeoutMs = 1_600L
-                    )
+                    var anyAcked = false
+                    var quickAppAcked = false
+                    var socketDied = false
 
-                    if (notifOutcome.socketDied) {
+                    // 1. Push compact JSON nav_frame to BandNav 11 QuickApp on the wrist
+                    if (jsonBytes != null && active.isAlive()) {
+                        val env = learnedEnvelope
+                        if (env != null) {
+                            val (ch, pkt) = XiaomiVelaProto.buildInterconnectFromTemplate(env, targetPkg, jsonBytes)
+                            val out = sendEncryptedPbPacket(
+                                active = active,
+                                plaintextProto = pkt,
+                                label = "NavLearned",
+                                channel = ch,
+                                expectedReplyType = env.packetType.takeIf { it > 0 },
+                                waitTimeoutMs = 900L,
+                                waitForWatchReplyMs = 120L
+                            )
+                            if (out.socketDied) socketDied = true
+                            if (out.acked) {
+                                anyAcked = true
+                                quickAppAcked = true
+                            }
+                        } else {
+                            // Probe known Xiaomi Vela-v5 QuickApp interconnect schemas until watch sends hello
+                            val candidates = listOf(
+                                Triple("NavMIS", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)),
+                                Triple("NavMISFlat", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectFlatMessagePacket(targetPkg, jsonBytes)),
+                                Triple("NavQAIC", XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha)),
+                                Triple("NavIC18", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY, XiaomiVelaProto.buildLegacyInterconnectMessagePacket(targetPkg, jsonBytes))
+                            )
+                            for ((lbl, expType, pkt) in candidates) {
+                                if (!active.isAlive()) {
+                                    socketDied = true
+                                    break
+                                }
+                                val out = sendEncryptedPbPacket(
+                                    active = active,
+                                    plaintextProto = pkt,
+                                    label = lbl,
+                                    expectedReplyType = expType,
+                                    waitTimeoutMs = 450L,
+                                    waitForWatchReplyMs = 80L
+                                )
+                                if (out.socketDied) {
+                                    socketDied = true
+                                    break
+                                }
+                                if (out.acked) {
+                                    anyAcked = true
+                                    quickAppAcked = true
+                                }
+                                // Stop probing extra formats if the watch replied or learnedEnvelope just locked!
+                                if (learnedEnvelope != null) break
+                            }
+                        }
+                    }
+
+                    // 2. Push direct encrypted SPP turn notification when requested (avoids spamming banners while watch HUD is actively linked)
+                    if (!socketDied && sendNotificationBanner && active.isAlive()) {
+                        val notifOutcome = sendEncryptedPbPacket(
+                            active = active,
+                            plaintextProto = notifProto,
+                            label = "NavNotify",
+                            expectedReplyType = XiaomiVelaProto.PACKET_TYPE_NOTIFICATION,
+                            waitTimeoutMs = 1_200L
+                        )
+                        if (notifOutcome.socketDied) {
+                            socketDied = true
+                        } else if (notifOutcome.acked) {
+                            anyAcked = true
+                        }
+                    }
+
+                    if (socketDied) {
                         closeLiveNavSession()
                         false
                     } else {
-                        // Also push compact JSON nav_frame to the BandNav 11 watch QuickApp over the same live socket
-                        var quickAppAcked = false
-                        if (jsonBytes != null && active.isAlive()) {
-                            val misProto = XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)
-                            val misOut = sendEncryptedPbPacket(
-                                active = active,
-                                plaintextProto = misProto,
-                                label = "NavMIS",
-                                expectedReplyType = XiaomiVelaProto.PACKET_TYPE_INTERCONNECT,
-                                waitTimeoutMs = 600L
-                            )
-                            if (misOut.socketDied) {
-                                closeLiveNavSession()
-                            } else {
-                                if (misOut.acked) quickAppAcked = true
-                                val appProto = XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes)
-                                val appOut = sendEncryptedPbPacket(
-                                    active = active,
-                                    plaintextProto = appProto,
-                                    label = "NavQAIC",
-                                    expectedReplyType = XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP,
-                                    waitTimeoutMs = 600L
-                                )
-                                if (appOut.socketDied) {
-                                    closeLiveNavSession()
-                                } else if (appOut.acked) {
-                                    quickAppAcked = true
-                                }
-                            }
-                        }
-
                         val suffix = if (reused) " (kênh sẵn)" else " (${active.transportLabel})"
-                        val appSuffix = if (quickAppAcked) " + đồng bộ HUD app" else ""
-                        if (notifOutcome.acked) {
-                            onLog("Vela NAV", "Đã đẩy chỉ dẫn trực tiếp$suffix$appSuffix: $title — $body", true)
+                        val appSuffix = when {
+                            learnedEnvelope != null -> " + HUD đồng hồ (đã bắt tay)"
+                            quickAppAcked -> " + đồng bộ HUD app"
+                            else -> ""
+                        }
+                        if (anyAcked) {
+                            onLog("Vela NAV", "Đã đẩy chỉ dẫn$suffix$appSuffix: $title — $body", true)
                         } else {
-                            onLog("Vela NAV", "Đã gửi gói chỉ dẫn qua SPP$appSuffix ($title), chờ đồng hồ hiển thị", true)
+                            onLog("Vela NAV", "Đã gửi gói chỉ dẫn qua SPP$appSuffix ($title)", true)
                         }
                         true
                     }
@@ -316,6 +643,46 @@ class MiBandSppTransport(
                 if (!reused) return@withContext false
             }
             false
+        }
+    }
+
+    /**
+     * Sends `{"type":"nav_stop"}` to the BandNav 11 watch QuickApp so the watch cleanly returns
+     * from active navigation HUD back to standby mode, then closes the live SPP session.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun sendStopNavigationOverSpp(
+        packageId: String = "com.aistudio.bandnav.mxbvkp"
+    ) = sppMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val active = liveNavSession
+            lastActiveInterconnectJson = null
+            if (active != null && active.isAlive()) {
+                val stopBytes = XiaomiVelaProto.buildStopNavigationJson().toByteArray(Charsets.UTF_8)
+                try {
+                    val env = learnedEnvelope
+                    if (env != null) {
+                        val (ch, pkt) = XiaomiVelaProto.buildInterconnectFromTemplate(env, packageId, stopBytes)
+                        sendEncryptedPbPacket(active, pkt, "NavStop", channel = ch, waitTimeoutMs = 450L)
+                    } else {
+                        sendEncryptedPbPacket(
+                            active,
+                            XiaomiVelaProto.buildInterconnectMessagePacket(packageId, stopBytes),
+                            "NavStopMIS",
+                            waitTimeoutMs = 350L
+                        )
+                        sendEncryptedPbPacket(
+                            active,
+                            XiaomiVelaProto.buildThirdPartyAppMessagePacket(packageId, stopBytes, cachedWatchAppSha),
+                            "NavStopQAIC",
+                            waitTimeoutMs = 350L
+                        )
+                    }
+                } catch (_: Exception) {
+                    // Best-effort stop signal
+                }
+            }
+            closeLiveNavSession()
         }
     }
 
@@ -367,7 +734,12 @@ class MiBandSppTransport(
                                 active.activeCipherMode = dec.mode
                             }
                             val parsed = XiaomiVelaProto.parseRpkListResponse(dec.plaintext)
-                            if (parsed != null) return parsed
+                            if (parsed != null) {
+                                parsed.firstOrNull {
+                                    it.packageId.equals(lastInterconnectPkgId, ignoreCase = true) && it.shaBytes.isNotEmpty()
+                                }?.let { cachedWatchAppSha = it.shaBytes }
+                                return parsed
+                            }
                         }
                     }
                 }

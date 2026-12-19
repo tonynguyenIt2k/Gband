@@ -3,13 +3,10 @@
     <stack class="p">
       <div class="m1">
         <div class="blk"></div>
-        <div class="vroad"></div>
+        <div class="vr"></div>
       </div>
       <div class="m2">
-        <div class="hroad"></div>
-      </div>
-      <div class="m3">
-        <div class="fade"></div>
+        <div class="hr"></div>
       </div>
 
       <div class="rt">
@@ -18,10 +15,10 @@
             <text class="aa">{{ ag }}</text>
           </div>
           <div class="ac" show="{{ isS }}">
-            <text class="aa">↑</text>
+            <text class="aa">{{ ag }}</text>
           </div>
           <div class="ar" show="{{ isR }}">
-            <text class="aa">→</text>
+            <text class="aa">{{ ag }}</text>
           </div>
         </div>
         <div class="pk">
@@ -34,15 +31,20 @@
         <div class="top">
           <text class="clk">{{ ck }}</text>
           <div class="sr">
-            <div class="sb">
+            <div class="sb" show="{{ shL }}">
               <text class="sn">{{ lm }}</text>
+            </div>
+            <div class="bg">
+              <text class="bt">{{ bd }}</text>
             </div>
           </div>
         </div>
+
         <div class="bot">
           <text class="dt">{{ gl }} {{ ds }}</text>
           <text class="rd">{{ rd }}</text>
-          <text class="sl">{{ sl }}</text>
+          <text class="nt" show="{{ shN }}">Tiếp: {{ nt }}</text>
+          <text class="ft">{{ ft }}</text>
         </div>
       </div>
     </stack>
@@ -54,45 +56,57 @@ import ic from '@system.interconnect'
 import vb from '@system.vibrator'
 
 var D = [
-  ['LEFT', '20 m', 'Đường Nguyễn Trung Trực', '50'],
-  ['RIGHT', '120 m', 'Đường Lê Lợi', '50'],
-  ['STRAIGHT', '450 m', 'Đường Hai Bà Trưng', '60'],
-  ['U_TURN', '80 m', 'Đường Nguyễn Huệ', '40']
+  ['LEFT', '20 m', 'Đường Nguyễn Trung Trực', '→ 80 m', 'Chờ ĐT • Chạm thử'],
+  ['RIGHT', '120 m', 'Đường Lê Lợi', '← 80 m', '2,4 km • 8 phút']
 ]
+
+var M = {
+  ARRIVED: 'S⚑',
+  SLIGHT_LEFT: 'L↖',
+  SHARP_LEFT: 'L↰',
+  LEFT: 'L←',
+  SLIGHT_RIGHT: 'R↗',
+  SHARP_RIGHT: 'R↱',
+  RIGHT: 'R→',
+  U_TURN: 'L↺',
+  ROUNDABOUT: 'S⟳',
+  STRAIGHT: 'S↑'
+}
 
 export default {
   private: {
     cn: null,
     tm: null,
+    pt: null,
     ok: false,
     lv: false,
     di: 0,
     ck: '00:00',
     lm: '50',
+    shL: true,
+    bd: 'CHỜ',
     isL: true,
     isR: false,
     isS: false,
     ag: '←',
     gl: '←',
     ds: '20 m',
-    rd: 'Đường Nguyễn Trung Trực',
-    sl: 'Chạm đổi hướng'
+    rd: 'Chờ chỉ đường từ ĐT',
+    nt: '',
+    shN: false,
+    ft: 'Mở bản đồ ĐT • Chạm thử'
   },
 
   onInit: function () {
     var s = this
     s.upd()
-    try {
-      s.tm = setInterval(function () { s.upd() }, 15000)
-    } catch (e) {}
+    try { s.tm = setInterval(function () { s.upd() }, 15000) } catch (e) {}
     s.net()
+    try { s.pt = setInterval(function () { if (!s.lv) s.hi() }, 5000) } catch (e) {}
   },
 
   onDestroy: function () {
-    try {
-      if (this.tm) clearInterval(this.tm)
-      this.tm = null
-    } catch (e) {}
+    try { if (this.tm) clearInterval(this.tm); if (this.pt) clearInterval(this.pt) } catch (e) {}
   },
 
   upd: function () {
@@ -106,15 +120,13 @@ export default {
 
   setDir: function (m, g) {
     var k = (m || '').toUpperCase()
-    if (k.indexOf('LEFT') >= 0 || g === '↰' || g === '←' || g === '↖') {
-      this.isL = true; this.isR = false; this.isS = false; this.ag = '←'; this.gl = '←'
-    } else if (k.indexOf('RIGHT') >= 0 || g === '↱' || g === '→' || g === '↗') {
-      this.isL = false; this.isR = true; this.isS = false; this.ag = '→'; this.gl = '→'
-    } else if (k === 'U_TURN' || k === 'ROUNDABOUT' || g === '↺' || g === '↶' || g === '⟳') {
-      this.isL = true; this.isR = false; this.isS = false; this.ag = '↺'; this.gl = '↺'
-    } else {
-      this.isL = false; this.isR = false; this.isS = true; this.ag = '↑'; this.gl = '↑'
-    }
+    var v = M[k] || (k.indexOf('LEFT') >= 0 ? 'L←' : (k.indexOf('RIGHT') >= 0 ? 'R→' : 'S↑'))
+    var c = v.charAt(0)
+    this.isL = c === 'L'
+    this.isR = c === 'R'
+    this.isS = c === 'S'
+    this.ag = g || v.charAt(1)
+    this.gl = this.ag
   },
 
   net: function () {
@@ -127,38 +139,32 @@ export default {
         s.cn.getReadyState({
           success: function (d) {
             s.ok = !!(d && d.status === 1)
-            if (!s.lv && s.ok) s.sl = 'Đã kết nối'
-          },
-          fail: function () { s.ok = false }
+            if (!s.lv) s.bd = s.ok ? 'SẴN' : 'CHỜ'
+            if (s.ok) s.hi()
+          }
         })
       }
-      s.cn.onopen = function () {
-        s.ok = true
-        if (!s.lv) s.sl = 'Đã kết nối'
-        s.hi()
-      }
-      s.cn.onclose = function () {
-        s.ok = false
-        if (!s.lv) s.sl = 'Chạm đổi hướng'
-      }
+      s.cn.onopen = function () { s.ok = true; if (!s.lv) s.bd = 'SẴN'; s.hi() }
+      s.cn.onclose = function () { s.ok = false; if (!s.lv) s.bd = 'CHỜ' }
       s.cn.onerror = function () { s.ok = false }
-      s.cn.onmessage = function (ev) {
-        s.ok = true
-        if (ev && ev.data) s.rx(ev.data)
-      }
+      s.cn.onmessage = function (ev) { s.ok = true; if (ev && ev.data) s.rx(ev.data) }
+      s.hi()
     } catch (e) { s.ok = false }
   },
 
   hi: function () {
-    try {
-      if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', app: 'bandnav11', v: '1.4.3' } })
-    } catch (e) {}
+    try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.4.4' } }) } catch (e) {}
   },
 
-  vib: function () {
-    try {
-      if (vb && vb.vibrate) vb.vibrate({ mode: 'short' })
-    } catch (e) {}
+  pl: function () {
+    try { if (vb && vb.vibrate) vb.vibrate({ mode: 'short' }) } catch (e) {}
+  },
+
+  vib: function (c) {
+    var s = this
+    s.pl()
+    if (c >= 2) setTimeout(function () { s.pl() }, 260)
+    if (c >= 3) setTimeout(function () { s.pl() }, 520)
   },
 
   tap: function () {
@@ -168,224 +174,75 @@ export default {
       this.di = (this.di + 1) % D.length
       var x = D[this.di]
       this.setDir(x[0], '')
-      this.ds = x[1]
-      this.rd = x[2]
-      this.lm = x[3]
-      this.sl = this.ok ? 'Đã kết nối' : 'Chạm đổi hướng'
-      this.vib()
+      this.ds = x[1]; this.rd = x[2]; this.nt = x[3]; this.shN = true; this.ft = x[4]
+      this.shL = true; this.lm = '50'
+      this.vib(1)
     }
   },
 
   rx: function (raw) {
     try {
       var p = typeof raw === 'string' ? JSON.parse(raw) : raw
-      if (!p || (p.type && p.type !== 'nav_frame')) return
+      if (p && p.data && !p.m && !p.maneuver && !p.type) {
+        p = typeof p.data === 'string' ? JSON.parse(p.data) : p.data
+      }
+      if (!p) return
+      if (p.type === 'nav_stop') {
+        this.lv = false; this.bd = this.ok ? 'SẴN' : 'CHỜ'
+        this.shN = false; this.ds = '--'
+        this.rd = 'Đã kết thúc'; this.ft = 'Chờ tuyến mới'
+        this.vib(1)
+        return
+      }
+      if (p.type && p.type !== 'nav_frame') return
       var mv = p.m || p.maneuver || ''
-      var gv = p.glyph || ''
-      if (p.clk) this.ck = String(p.clk)
-      if (mv || gv) this.setDir(mv, gv)
-      if (p.d) this.ds = String(p.d)
-      if (p.r) this.rd = String(p.r)
-      if (p.lim) this.lm = String(p.lim)
-      this.lv = true
-      this.sl = p.eta ? ('Dẫn đường • ' + p.eta) : 'Đang dẫn đường'
-      if (p.vib) this.vib()
+      if (p.clk) this.ck = '' + p.clk
+      if (mv || p.glyph) this.setDir(mv, p.glyph || '')
+      if (p.d) this.ds = '' + p.d
+      if (p.r) this.rd = '' + p.r
+      if (typeof p.lim === 'number') {
+        this.shL = p.lim > 0
+        if (p.lim > 0) this.lm = '' + p.lim
+      }
+      this.shN = !!p.nm
+      if (p.nm) this.nt = p.nm + (p.nd ? (' ' + p.nd) : '')
+      var pts = [p.rem, p.eta, p.arr].filter(Boolean)
+      this.ft = pts.length ? pts.join(' • ') : 'Đang dẫn đường'
+      this.lv = true; this.bd = 'LIVE'
+      var vc = typeof p.vc === 'number' ? p.vc : (p.vib ? 1 : 0)
+      if (vc > 0) this.vib(vc)
     } catch (e) {}
   }
 }
 </script>
 
 <style>
-.p {
-  width: 212px;
-  height: 520px;
-  background-color: #1d2025;
-}
-.m1 {
-  width: 212px;
-  height: 520px;
-  flex-direction: row;
-  padding-top: 108px;
-}
-.blk {
-  width: 76px;
-  height: 92px;
-  margin-left: 10px;
-  border-radius: 10px;
-  background-color: #262a33;
-}
-.vroad {
-  width: 24px;
-  height: 260px;
-  margin-left: 8px;
-  margin-top: 32px;
-  background-color: #4b505b;
-}
-.m2 {
-  width: 212px;
-  height: 520px;
-  flex-direction: column;
-  padding-top: 216px;
-}
-.hroad {
-  width: 212px;
-  height: 24px;
-  background-color: #4b505b;
-}
-.m3 {
-  width: 212px;
-  height: 520px;
-  flex-direction: column;
-  justify-content: flex-end;
-}
-.fade {
-  width: 212px;
-  height: 156px;
-  background-color: #0b0d11;
-}
-.rt {
-  width: 212px;
-  height: 520px;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 204px;
-}
-.arm {
-  width: 212px;
-  height: 36px;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-}
-.al {
-  width: 120px;
-  height: 32px;
-  margin-right: 92px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-  border-radius: 8px;
-  align-items: center;
-  justify-content: center;
-}
-.ar {
-  width: 120px;
-  height: 32px;
-  margin-left: 92px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-  border-radius: 8px;
-  align-items: center;
-  justify-content: center;
-}
-.ac {
-  width: 34px;
-  height: 36px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-  border-radius: 8px;
-  align-items: center;
-  justify-content: center;
-}
-.aa {
-  color: #ffffff;
-  font-size: 22px;
-  font-weight: bold;
-}
-.pk {
-  width: 52px;
-  height: 52px;
-  border-radius: 26px;
-  background-color: #ffffff;
-  border-width: 3px;
-  border-color: #cbd5e1;
-  align-items: center;
-  justify-content: center;
-  margin-top: 2px;
-}
-.pa {
-  color: #2563eb;
-  font-size: 24px;
-  font-weight: bold;
-}
-.st {
-  width: 26px;
-  height: 68px;
-  border-radius: 13px;
-  background-color: #2563eb;
-  border-width: 3px;
-  border-color: #ffffff;
-}
-.hud {
-  width: 212px;
-  height: 520px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 24px;
-  padding-bottom: 24px;
-}
-.top {
-  width: 212px;
-  flex-direction: column;
-  align-items: center;
-}
-.clk {
-  color: #ffffff;
-  font-size: 28px;
-  font-weight: bold;
-  text-align: center;
-}
-.sr {
-  width: 212px;
-  flex-direction: row;
-  padding-left: 22px;
-  margin-top: 18px;
-}
-.sb {
-  width: 56px;
-  height: 56px;
-  border-radius: 28px;
-  background-color: #ffffff;
-  border-width: 6px;
-  border-color: #dc2626;
-  align-items: center;
-  justify-content: center;
-}
-.sn {
-  color: #111827;
-  font-size: 22px;
-  font-weight: bold;
-  text-align: center;
-}
-.bot {
-  width: 212px;
-  flex-direction: column;
-  align-items: center;
-  padding-left: 10px;
-  padding-right: 10px;
-}
-.dt {
-  color: #ffffff;
-  font-size: 30px;
-  font-weight: bold;
-  text-align: center;
-}
-.rd {
-  width: 192px;
-  color: #f3f4f6;
-  font-size: 18px;
-  text-align: center;
-  lines: 2;
-  text-overflow: ellipsis;
-  margin-top: 6px;
-}
-.sl {
-  color: #4ade80;
-  font-size: 12px;
-  text-align: center;
-  margin-top: 6px;
-}
+.p { width: 212px; height: 520px; background-color: #1d2025; }
+.m1 { width: 212px; height: 520px; flex-direction: row; padding-top: 108px; }
+.blk { width: 76px; height: 92px; margin-left: 10px; border-radius: 10px; background-color: #262a33; }
+.vr { width: 24px; height: 250px; margin-left: 8px; margin-top: 32px; background-color: #4b505b; }
+.m2 { width: 212px; height: 520px; flex-direction: column; padding-top: 206px; }
+.hr { width: 212px; height: 24px; background-color: #4b505b; }
+.rt { width: 212px; height: 520px; flex-direction: column; align-items: center; padding-top: 194px; }
+.arm { width: 212px; height: 36px; flex-direction: row; align-items: center; justify-content: center; }
+.al { width: 120px; height: 32px; margin-right: 92px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 8px; align-items: center; justify-content: center; }
+.ar { width: 120px; height: 32px; margin-left: 92px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 8px; align-items: center; justify-content: center; }
+.ac { width: 42px; height: 36px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 10px; align-items: center; justify-content: center; }
+.aa { color: #ffffff; font-size: 22px; font-weight: bold; }
+.pk { width: 50px; height: 50px; border-radius: 25px; background-color: #ffffff; border-width: 3px; border-color: #cbd5e1; align-items: center; justify-content: center; margin-top: 2px; }
+.pa { color: #2563eb; font-size: 22px; font-weight: bold; }
+.st { width: 24px; height: 56px; border-radius: 12px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; }
+.hud { width: 212px; height: 520px; flex-direction: column; align-items: center; justify-content: space-between; padding-top: 22px; }
+.top { width: 212px; flex-direction: column; align-items: center; }
+.clk { color: #ffffff; font-size: 28px; font-weight: bold; text-align: center; }
+.sr { width: 212px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 18px; padding-right: 18px; margin-top: 12px; }
+.sb { width: 54px; height: 54px; border-radius: 27px; background-color: #ffffff; border-width: 6px; border-color: #dc2626; align-items: center; justify-content: center; }
+.sn { color: #111827; font-size: 20px; font-weight: bold; text-align: center; }
+.bg { padding-left: 10px; padding-right: 10px; height: 24px; border-radius: 12px; background-color: #16a34a; align-items: center; justify-content: center; }
+.bt { color: #ffffff; font-size: 11px; font-weight: bold; }
+.bot { width: 212px; flex-direction: column; align-items: center; background-color: #0b0d11; padding-left: 8px; padding-right: 8px; padding-top: 10px; padding-bottom: 18px; }
+.dt { color: #ffffff; font-size: 28px; font-weight: bold; text-align: center; }
+.rd { width: 196px; color: #f3f4f6; font-size: 17px; text-align: center; lines: 2; text-overflow: ellipsis; margin-top: 4px; }
+.nt { color: #93c5fd; font-size: 13px; font-weight: bold; text-align: center; margin-top: 4px; }
+.ft { width: 196px; color: #4ade80; font-size: 12px; text-align: center; lines: 1; text-overflow: ellipsis; margin-top: 4px; }
 </style>

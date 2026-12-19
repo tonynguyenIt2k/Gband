@@ -25,6 +25,11 @@ data class NavigationStep(
     val roadName: String = "",
     val etaText: String = "",
     val remainingDistance: String = "",
+    val etaClockText: String = "",
+    val nextManeuver: ManeuverType? = null,
+    val nextDistanceText: String = "",
+    val speedLimitKmh: Int = 50,
+    val vibrationPulses: Int = 1,
     val timestampMs: Long = System.currentTimeMillis(),
     val isActive: Boolean = false,
     val isTestPayload: Boolean = false

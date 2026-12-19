@@ -486,7 +486,20 @@ fun BandNavApp(
                                     onSendTestNavToWatch = {
                                         viewModel.sendTestNavigationStep()
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("Đã đẩy chỉ dẫn thử qua SPP & Cầu nối lên đồng hồ")
+                                            snackbarHostState.showSnackbar("Đã đẩy chỉ dẫn thử qua SPP & HUD BandNav 11")
+                                        }
+                                    },
+                                    onToggleLiveWatchNavChannel = {
+                                        viewModel.toggleLiveWatchNavChannel { opened ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    if (opened) {
+                                                        "Đã mở kênh SPP — mở BandNav 11 trên đồng hồ để bắt tay"
+                                                    } else {
+                                                        "Đã đóng kênh SPP dẫn đường trực tiếp"
+                                                    }
+                                                )
+                                            }
                                         }
                                     },
                                     onInstallRpkToBand = viewModel::installRpkToBand,

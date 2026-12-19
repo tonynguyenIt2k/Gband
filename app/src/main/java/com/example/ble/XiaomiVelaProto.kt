@@ -41,6 +41,7 @@ object XiaomiVelaProto {
     const val PACKET_TYPE_SYSTEM = 2
     const val PACKET_TYPE_NOTIFICATION = 7 // MiWear / Vela-v5 direct notification alert (container field 9)
     const val PACKET_TYPE_MASS = 17
+    const val PACKET_TYPE_INTERCONNECT_LEGACY = 18 // Vela Interconnect / ThirdPartyApp alternate (container field 20)
     const val PACKET_TYPE_THIRDPARTY_APP = 20
     const val PACKET_TYPE_MASS_V2 = 22 // Vela-v5 / Band 9+ Mass Data Upload (container field 24)
     const val PACKET_TYPE_INTERCONNECT = 26 // Vela-v5 MIS / QuickApp Interconnect (container field 28)
@@ -1196,21 +1197,238 @@ object XiaomiVelaProto {
     }
 
     /**
+     * Flat variant of Vela-v5 Interconnect (`type=26, id=1, container(28) { pkg(1), data(2) }`).
+     */
+    fun buildInterconnectFlatMessagePacket(
+        packageId: String,
+        payloadBytes: ByteArray
+    ): ByteArray {
+        val container = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes)
+        val containerFieldNum = PACKET_TYPE_INTERCONNECT + 2 // 28
+        return encodeVarintField(1, PACKET_TYPE_INTERCONNECT.toLong()) +
+            encodeVarintField(2, INTERCONNECT_ID_SEND.toLong()) +
+            encodeBytesField(containerFieldNum, container)
+    }
+
+    /**
+     * Legacy/alternate Vela Interconnect (`type=18, id=1, container(20) { msg(1) { pkg(1), data(2) } }`).
+     */
+    fun buildLegacyInterconnectMessagePacket(
+        packageId: String,
+        payloadBytes: ByteArray
+    ): ByteArray {
+        val msgBody = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes)
+        val container = encodeBytesField(1, msgBody)
+        val containerFieldNum = PACKET_TYPE_INTERCONNECT_LEGACY + 2 // 20
+        return encodeVarintField(1, PACKET_TYPE_INTERCONNECT_LEGACY.toLong()) +
+            encodeVarintField(2, 1L) +
+            encodeBytesField(containerFieldNum, container)
+    }
+
+    /**
      * Builds a Vela-v5 ThirdPartyApp (`WearPacket { type=20, id=4, rpkMessage(22) }`)
      * JSON/binary message envelope addressed to a QuickApp package on Xiaomi Smart Band 11.
      */
     fun buildThirdPartyAppMessagePacket(
         packageId: String,
-        payloadBytes: ByteArray
+        payloadBytes: ByteArray,
+        shaBytes: ByteArray = ByteArray(0)
     ): ByteArray {
         val appMsg = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
-            encodeBytesField(2, payloadBytes)
+            encodeBytesField(2, payloadBytes) +
+            if (shaBytes.isNotEmpty()) encodeBytesField(3, shaBytes) else ByteArray(0)
         val rpkMessage = encodeBytesField(6, appMsg)
         val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
         return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
             encodeVarintField(2, RPK_SUBTYPE_MESSAGE.toLong()) +
             encodeBytesField(containerFieldNum, rpkMessage)
     }
+
+    /**
+     * Captures the exact wire envelope observed when the installed BandNav 11 QuickApp sends a
+     * `@system.interconnect` message (`{"type":"hello","app":"bandnav11"}`) from the watch, so
+     * outgoing `nav_frame` and `nav_stop` packets mirror the exact Mi Band 11 firmware schema.
+     */
+    data class LearnedInterconnectEnvelope(
+        val l2Channel: Byte,
+        val packetType: Int,
+        val packetId: Int,
+        val outerFieldNum: Int,
+        val innerWrapperFieldNum: Int?,
+        val packageFieldNum: Int?,
+        val payloadFieldNum: Int,
+        val observedPackageId: String?,
+        val preservedFields: List<ProtoField> = emptyList(),
+        val isRawJsonChannel: Boolean = false
+    ) {
+        fun describe(): String = if (isRawJsonChannel) {
+            "rawJson(ch=${l2Channel.toInt() and 0xFF})"
+        } else {
+            "ch=${l2Channel.toInt() and 0xFF},type=$packetType,id=$packetId,f$outerFieldNum" +
+                (innerWrapperFieldNum?.let { "->f$it" } ?: "") +
+                "(pkg=f${packageFieldNum ?: "-"},data=f$payloadFieldNum)"
+        }
+    }
+
+    data class IncomingInterconnectMessage(
+        val jsonText: String,
+        val packageId: String?,
+        val envelope: LearnedInterconnectEnvelope
+    )
+
+    /**
+     * Inspects any decrypted watch -> phone L2 payload to detect a `@system.interconnect` JSON
+     * message from the watch QuickApp (e.g. `hello` handshake) and learn its exact wire envelope.
+     */
+    fun inspectIncomingInterconnectPacket(
+        l2Channel: Byte,
+        decryptedPayload: ByteArray
+    ): IncomingInterconnectMessage? {
+        if (decryptedPayload.isEmpty()) return null
+
+        // Case 1: Raw UTF-8 JSON on a dedicated L2 channel (e.g., direct QAIC channel)
+        val rawAsText = decryptedPayload.toString(Charsets.UTF_8).trim()
+        if (rawAsText.startsWith("{") && rawAsText.endsWith("}") &&
+            (rawAsText.contains("\"bandnav11\"") || rawAsText.contains("\"hello\"") || rawAsText.contains("\"type\""))
+        ) {
+            return IncomingInterconnectMessage(
+                jsonText = rawAsText,
+                packageId = null,
+                envelope = LearnedInterconnectEnvelope(
+                    l2Channel = l2Channel,
+                    packetType = -1,
+                    packetId = -1,
+                    outerFieldNum = 0,
+                    innerWrapperFieldNum = null,
+                    packageFieldNum = null,
+                    payloadFieldNum = 0,
+                    observedPackageId = null,
+                    isRawJsonChannel = true
+                )
+            )
+        }
+
+        // Case 2: Standard WearPacket protobuf carrying nested packageId + JSON payload
+        val topFields = decodeProtoFieldsStrict(decryptedPayload) ?: return null
+        val pktType = topFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        val pktId = topFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+
+        fun looksLikeInterconnectJson(bytes: ByteArray): String? {
+            if (bytes.size < 8) return null
+            val text = bytes.toString(Charsets.UTF_8).trim()
+            if (text.startsWith("{") && text.endsWith("}") &&
+                (text.contains("\"bandnav11\"") || text.contains("\"hello\"") || text.contains("\"ack\"") || text.contains("\"nav_"))
+            ) {
+                return text
+            }
+            return null
+        }
+
+        fun looksLikePackageName(bytes: ByteArray): String? {
+            if (bytes.size !in 6..96) return null
+            val text = bytes.toString(Charsets.UTF_8).trim()
+            return if (text.contains('.') && text.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }) text else null
+        }
+
+        fun scanLeafFields(
+            outerFieldNum: Int,
+            innerFieldNum: Int?,
+            fields: List<ProtoField>
+        ): IncomingInterconnectMessage? {
+            var jsonHit: Pair<Int, String>? = null
+            var pkgHit: Pair<Int, String>? = null
+            val extras = mutableListOf<ProtoField>()
+            for (f in fields) {
+                if (f.wireType == 2) {
+                    val maybeJson = looksLikeInterconnectJson(f.bytesValue)
+                    if (maybeJson != null && jsonHit == null) {
+                        jsonHit = f.fieldNumber to maybeJson
+                        continue
+                    }
+                    val maybePkg = looksLikePackageName(f.bytesValue)
+                    if (maybePkg != null && pkgHit == null) {
+                        pkgHit = f.fieldNumber to maybePkg
+                        continue
+                    }
+                }
+                extras += f
+            }
+            val (payloadFieldNum, jsonText) = jsonHit ?: return null
+            return IncomingInterconnectMessage(
+                jsonText = jsonText,
+                packageId = pkgHit?.second,
+                envelope = LearnedInterconnectEnvelope(
+                    l2Channel = l2Channel,
+                    packetType = pktType,
+                    packetId = pktId,
+                    outerFieldNum = outerFieldNum,
+                    innerWrapperFieldNum = innerFieldNum,
+                    packageFieldNum = pkgHit?.first,
+                    payloadFieldNum = payloadFieldNum,
+                    observedPackageId = pkgHit?.second,
+                    preservedFields = extras
+                )
+            )
+        }
+
+        for (outer in topFields) {
+            if (outer.wireType != 2 || outer.bytesValue.isEmpty()) continue
+            val level1 = decodeProtoFields(outer.bytesValue)
+            if (level1.isEmpty()) continue
+            scanLeafFields(outer.fieldNumber, null, level1)?.let { return it }
+
+            for (inner in level1) {
+                if (inner.wireType != 2 || inner.bytesValue.isEmpty()) continue
+                val level2 = decodeProtoFields(inner.bytesValue)
+                if (level2.isEmpty()) continue
+                scanLeafFields(outer.fieldNumber, inner.fieldNumber, level2)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Re-encodes an outgoing phone -> watch QuickApp JSON payload using the exact wire envelope
+     * learned from the watch's own `@system.interconnect` handshake packet.
+     */
+    fun buildInterconnectFromTemplate(
+        template: LearnedInterconnectEnvelope,
+        packageId: String,
+        payloadBytes: ByteArray
+    ): Pair<Byte, ByteArray> {
+        if (template.isRawJsonChannel) {
+            return template.l2Channel to payloadBytes
+        }
+        val leafOut = ByteArrayOutputStream()
+        val resolvedPkg = template.observedPackageId?.takeIf { it.isNotBlank() }
+            ?: packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }
+        if (template.packageFieldNum != null) {
+            leafOut.write(encodeStringField(template.packageFieldNum, resolvedPkg))
+        }
+        leafOut.write(encodeBytesField(template.payloadFieldNum, payloadBytes))
+        // Preserve auxiliary metadata fields (e.g. signature/session/flags) observed in the watch's envelope
+        for (extra in template.preservedFields) {
+            if (extra.fieldNumber == template.packageFieldNum || extra.fieldNumber == template.payloadFieldNum) continue
+            when (extra.wireType) {
+                0 -> leafOut.write(encodeVarintField(extra.fieldNumber, extra.varintValue))
+                2 -> leafOut.write(encodeBytesField(extra.fieldNumber, extra.bytesValue))
+            }
+        }
+        val leafBytes = leafOut.toByteArray()
+        val outerBytes = if (template.innerWrapperFieldNum != null) {
+            encodeBytesField(template.innerWrapperFieldNum, leafBytes)
+        } else {
+            leafBytes
+        }
+        val packet = encodeVarintField(1, template.packetType.toLong()) +
+            encodeVarintField(2, template.packetId.toLong()) +
+            encodeBytesField(template.outerFieldNum, outerBytes)
+        return template.l2Channel to packet
+    }
+
+    fun buildStopNavigationJson(): String = """{"type":"nav_stop"}"""
 
     data class RpkInstallResultInfo(
         val status: Int?,

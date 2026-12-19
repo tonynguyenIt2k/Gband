@@ -228,6 +228,17 @@ object BandMapFrameRenderer {
         bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)
         val jpegBytes = out.toByteArray()
 
+        val speedLimitOut = if (config.speedDisplay == SpeedDisplayOption.OFF) {
+            0
+        } else {
+            step.speedLimitKmh.coerceIn(20, 120)
+        }
+        val vibPulses = if (config.vibrationDistance.thresholdMeters > 0) {
+            step.vibrationPulses.coerceIn(0, 3)
+        } else {
+            0
+        }
+
         val compactJson = JSONObject().apply {
             put("type", "nav_frame")
             put("m", maneuver.name)
@@ -235,11 +246,18 @@ object BandMapFrameRenderer {
             put("glyph", maneuver.arrowGlyph)
             put("d", distanceText)
             put("r", streetText)
-            put("eta", step.etaText)
+            if (step.remainingDistance.isNotBlank()) put("rem", step.remainingDistance)
+            if (step.etaText.isNotBlank()) put("eta", step.etaText)
+            if (step.etaClockText.isNotBlank()) put("arr", step.etaClockText)
+            step.nextManeuver?.let { nm ->
+                put("nm", nm.arrowGlyph)
+                if (step.nextDistanceText.isNotBlank()) put("nd", step.nextDistanceText)
+            }
             put("clk", clockText)
             put("dark", isDarkMap)
-            put("lim", 50)
-            put("vib", config.vibrationDistance.thresholdMeters > 0)
+            put("lim", speedLimitOut)
+            put("vc", vibPulses)
+            put("vib", vibPulses > 0)
         }.toString()
 
         val json = JSONObject(compactJson).apply {

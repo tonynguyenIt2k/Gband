@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ble.MiBandSppTransport
 import com.example.ble.RpkInstallState
 import com.example.ble.XiaomiVelaProto
 import com.example.model.BleConnectionState
@@ -102,6 +103,7 @@ fun WatchConnectionScreen(
     onDisconnectDevice: () -> Unit,
     onVibrateTest: () -> Unit,
     onSendTestNavToWatch: () -> Unit,
+    onToggleLiveWatchNavChannel: () -> Unit,
     onInstallRpkToBand: (String) -> Unit,
     onPickCustomRpkFile: () -> Unit,
     onExportRpkFile: () -> Unit,
@@ -365,6 +367,95 @@ fun WatchConnectionScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        // Live BandNav 11 SPP channel status & 1-tap handshake button
+                        val linkState = uiState.watchNavLinkState
+                        val linkActive = linkState is MiBandSppTransport.WatchNavLinkState.SppReady ||
+                            linkState is MiBandSppTransport.WatchNavLinkState.WatchAppLinked
+                        val linkTitle = when (linkState) {
+                            is MiBandSppTransport.WatchNavLinkState.WatchAppLinked ->
+                                "HUD BandNav 11 đã bắt tay (${linkState.envelopeSummary})"
+                            is MiBandSppTransport.WatchNavLinkState.SppReady ->
+                                "Kênh SPP sẵn sàng (${linkState.transportLabel}) — hãy mở BandNav 11 trên đồng hồ"
+                            MiBandSppTransport.WatchNavLinkState.Connecting ->
+                                "Đang mở kênh SPP dẫn đường trực tiếp…"
+                            MiBandSppTransport.WatchNavLinkState.Disconnected ->
+                                "Kênh đồng bộ HUD trực tiếp chưa mở — đóng Mi Fitness nếu bị chiếm Bluetooth"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = when (linkState) {
+                                is MiBandSppTransport.WatchNavLinkState.WatchAppLinked -> BadgeGreen.copy(alpha = 0.14f)
+                                is MiBandSppTransport.WatchNavLinkState.SppReady -> CompanionBlue.copy(alpha = 0.14f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when (linkState) {
+                                    is MiBandSppTransport.WatchNavLinkState.WatchAppLinked -> BadgeGreen.copy(alpha = 0.5f)
+                                    is MiBandSppTransport.WatchNavLinkState.SppReady -> CompanionBlue.copy(alpha = 0.45f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when (linkState) {
+                                                    is MiBandSppTransport.WatchNavLinkState.WatchAppLinked -> BadgeGreen
+                                                    is MiBandSppTransport.WatchNavLinkState.SppReady -> CompanionBlue
+                                                    else -> XiaomiOrange
+                                                }
+                                            )
+                                    )
+                                    Text(
+                                        text = linkTitle,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!hasValidKey) {
+                                            showLogGuideSheet = true
+                                        } else {
+                                            onToggleLiveWatchNavChannel()
+                                        }
+                                    },
+                                    enabled = linkState !is MiBandSppTransport.WatchNavLinkState.Connecting && !isInstallingOverlay,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("connect_toggle_live_nav_channel")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Podcasts,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (linkActive) "Ngắt kênh SPP dẫn đường" else "Mở kênh SPP chờ BandNav 11",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
                         // 1-tap dual-channel test (direct encrypted SPP notification + BandNav HUD)

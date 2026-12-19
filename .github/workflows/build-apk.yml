@@ -121,8 +121,8 @@ jobs:
             unzip -l app/src/main/assets/bandnav11.rpk || true
             RPK_SIZE=$(wc -c < app/src/main/assets/bandnav11.rpk)
             echo "Compiled bandnav11.rpk size: ${RPK_SIZE} bytes"
-            if [ "$RPK_SIZE" -gt 12288 ]; then
-              echo "::error::Compiled bandnav11.rpk (${RPK_SIZE}B) exceeds Band 11 single-block 12288B limit!"
+            if [ "$RPK_SIZE" -gt 10240 ]; then
+              echo "::error::Compiled bandnav11.rpk (${RPK_SIZE}B) exceeds Band 11 verified 10240B (<10 KB) limit!"
               exit 1
             fi
             python3 -c '

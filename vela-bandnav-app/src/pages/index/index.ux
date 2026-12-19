@@ -1,16 +1,41 @@
 <template>
   <div class="p" onclick="tap">
     <stack class="p">
-      <image class="bg" src="/common/map_bg.png"></image>
-      <div class="rw">
-        <image class="ri" src="{{ rt }}"></image>
+      <div class="m1">
+        <div class="blk"></div>
+        <div class="vroad"></div>
       </div>
+      <div class="m2">
+        <div class="hroad"></div>
+      </div>
+      <div class="m3">
+        <div class="fade"></div>
+      </div>
+
+      <div class="rt">
+        <div class="arm">
+          <div class="al" show="{{ isL }}">
+            <text class="aa">{{ ag }}</text>
+          </div>
+          <div class="ac" show="{{ isS }}">
+            <text class="aa">↑</text>
+          </div>
+          <div class="ar" show="{{ isR }}">
+            <text class="aa">→</text>
+          </div>
+        </div>
+        <div class="pk">
+          <text class="pa">▲</text>
+        </div>
+        <div class="st"></div>
+      </div>
+
       <div class="hud">
         <div class="top">
           <text class="clk">{{ ck }}</text>
           <div class="sr">
             <div class="sb">
-              <text class="st">{{ lm }}</text>
+              <text class="sn">{{ lm }}</text>
             </div>
           </div>
         </div>
@@ -35,14 +60,6 @@ var D = [
   ['U_TURN', '80 m', 'Đường Nguyễn Huệ', '40']
 ]
 
-function res(m, g) {
-  var k = (m || '').toUpperCase()
-  if (k.indexOf('LEFT') >= 0 || g === '↰' || g === '←' || g === '↖') return ['/common/route_left.png', '←']
-  if (k.indexOf('RIGHT') >= 0 || g === '↱' || g === '→' || g === '↗') return ['/common/route_right.png', '→']
-  if (k === 'U_TURN' || k === 'ROUNDABOUT' || g === '↺' || g === '↶' || g === '⟳') return ['/common/route_left.png', '↺']
-  return ['/common/route_straight.png', '↑']
-}
-
 export default {
   private: {
     cn: null,
@@ -52,7 +69,10 @@ export default {
     di: 0,
     ck: '00:00',
     lm: '50',
-    rt: '/common/route_left.png',
+    isL: true,
+    isR: false,
+    isS: false,
+    ag: '←',
     gl: '←',
     ds: '20 m',
     rd: 'Đường Nguyễn Trung Trực',
@@ -82,6 +102,19 @@ export default {
       var m = n.getMinutes()
       this.ck = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m
     } catch (e) {}
+  },
+
+  setDir: function (m, g) {
+    var k = (m || '').toUpperCase()
+    if (k.indexOf('LEFT') >= 0 || g === '↰' || g === '←' || g === '↖') {
+      this.isL = true; this.isR = false; this.isS = false; this.ag = '←'; this.gl = '←'
+    } else if (k.indexOf('RIGHT') >= 0 || g === '↱' || g === '→' || g === '↗') {
+      this.isL = false; this.isR = true; this.isS = false; this.ag = '→'; this.gl = '→'
+    } else if (k === 'U_TURN' || k === 'ROUNDABOUT' || g === '↺' || g === '↶' || g === '⟳') {
+      this.isL = true; this.isR = false; this.isS = false; this.ag = '↺'; this.gl = '↺'
+    } else {
+      this.isL = false; this.isR = false; this.isS = true; this.ag = '↑'; this.gl = '↑'
+    }
   },
 
   net: function () {
@@ -118,7 +151,7 @@ export default {
 
   hi: function () {
     try {
-      if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', app: 'bandnav11', v: '1.4.2' } })
+      if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', app: 'bandnav11', v: '1.4.3' } })
     } catch (e) {}
   },
 
@@ -134,9 +167,7 @@ export default {
     if (!this.lv) {
       this.di = (this.di + 1) % D.length
       var x = D[this.di]
-      var r = res(x[0], '')
-      this.rt = r[0]
-      this.gl = r[1]
+      this.setDir(x[0], '')
       this.ds = x[1]
       this.rd = x[2]
       this.lm = x[3]
@@ -152,11 +183,7 @@ export default {
       var mv = p.m || p.maneuver || ''
       var gv = p.glyph || ''
       if (p.clk) this.ck = String(p.clk)
-      if (mv || gv) {
-        var r = res(mv, gv)
-        this.rt = r[0]
-        this.gl = r[1]
-      }
+      if (mv || gv) this.setDir(mv, gv)
       if (p.d) this.ds = String(p.d)
       if (p.r) this.rd = String(p.r)
       if (p.lim) this.lm = String(p.lim)
@@ -174,22 +201,122 @@ export default {
   height: 520px;
   background-color: #1d2025;
 }
-.bg {
+.m1 {
   width: 212px;
   height: 520px;
-  object-fit: cover;
+  flex-direction: row;
+  padding-top: 108px;
 }
-.rw {
+.blk {
+  width: 76px;
+  height: 92px;
+  margin-left: 10px;
+  border-radius: 10px;
+  background-color: #262a33;
+}
+.vroad {
+  width: 24px;
+  height: 260px;
+  margin-left: 8px;
+  margin-top: 32px;
+  background-color: #4b505b;
+}
+.m2 {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  padding-top: 216px;
+}
+.hroad {
+  width: 212px;
+  height: 24px;
+  background-color: #4b505b;
+}
+.m3 {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.fade {
+  width: 212px;
+  height: 156px;
+  background-color: #0b0d11;
+}
+.rt {
   width: 212px;
   height: 520px;
   flex-direction: column;
   align-items: center;
-  padding-top: 132px;
+  padding-top: 204px;
 }
-.ri {
+.arm {
   width: 212px;
-  height: 210px;
-  object-fit: contain;
+  height: 36px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+.al {
+  width: 120px;
+  height: 32px;
+  margin-right: 92px;
+  background-color: #2563eb;
+  border-width: 3px;
+  border-color: #ffffff;
+  border-radius: 8px;
+  align-items: center;
+  justify-content: center;
+}
+.ar {
+  width: 120px;
+  height: 32px;
+  margin-left: 92px;
+  background-color: #2563eb;
+  border-width: 3px;
+  border-color: #ffffff;
+  border-radius: 8px;
+  align-items: center;
+  justify-content: center;
+}
+.ac {
+  width: 34px;
+  height: 36px;
+  background-color: #2563eb;
+  border-width: 3px;
+  border-color: #ffffff;
+  border-radius: 8px;
+  align-items: center;
+  justify-content: center;
+}
+.aa {
+  color: #ffffff;
+  font-size: 22px;
+  font-weight: bold;
+}
+.pk {
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
+  background-color: #ffffff;
+  border-width: 3px;
+  border-color: #cbd5e1;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+}
+.pa {
+  color: #2563eb;
+  font-size: 24px;
+  font-weight: bold;
+}
+.st {
+  width: 26px;
+  height: 68px;
+  border-radius: 13px;
+  background-color: #2563eb;
+  border-width: 3px;
+  border-color: #ffffff;
 }
 .hud {
   width: 212px;
@@ -227,7 +354,7 @@ export default {
   align-items: center;
   justify-content: center;
 }
-.st {
+.sn {
   color: #111827;
   font-size: 22px;
   font-weight: bold;

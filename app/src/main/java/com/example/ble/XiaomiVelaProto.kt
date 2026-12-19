@@ -1104,6 +1104,23 @@ object XiaomiVelaProto {
             encodeBytesField(containerFieldNum, rpkMessage)
     }
 
+    /**
+     * Alternate Vela-v5 RPK uninstall payload where `rpkDel(5)` directly holds `RpkInfoList { id(1), sha(2) }`.
+     * Used as automatic fallback if the nested `rpkDel(5) { rpkInfoList(1) }` layout leaves the app installed.
+     */
+    fun buildRpkDeleteFlatRequestPacket(
+        packageId: String,
+        shaBytes: ByteArray = ByteArray(0)
+    ): ByteArray {
+        val rpkInfo = encodeStringField(1, packageId) +
+            if (shaBytes.isNotEmpty()) encodeBytesField(2, shaBytes) else ByteArray(0)
+        val rpkMessage = encodeBytesField(5, rpkInfo)
+        val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
+        return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
+            encodeVarintField(2, RPK_SUBTYPE_DELETE.toLong()) +
+            encodeBytesField(containerFieldNum, rpkMessage)
+    }
+
     fun describeRpkInstallStatus(status: Int?): String = when (status) {
         0 -> "Thành công"
         1 -> "status=1 (gói bị từ chối: kiểm tra manifest, chữ ký hoặc kích thước khối > 12 KB)"

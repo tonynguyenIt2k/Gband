@@ -76,10 +76,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ble.RpkInstallState
+import com.example.ble.XiaomiVelaProto
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.ui.BandNavUiState
 import com.example.ui.components.MiFitnessLogGuideSheetContent
+import com.example.ui.components.WatchAppsManagerCard
 import com.example.ui.theme.BadgeBlue
 import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.CompanionBlue
@@ -103,6 +105,8 @@ fun WatchConnectionScreen(
     onInstallRpkToBand: (String) -> Unit,
     onPickCustomRpkFile: () -> Unit,
     onExportRpkFile: () -> Unit,
+    onRefreshWatchApps: () -> Unit,
+    onDeleteWatchApp: (XiaomiVelaProto.RpkInstalledApp) -> Unit,
     onPickMiFitnessLogFile: () -> Unit,
     onSelectExtractedMiBand: (ExtractedMiBandInfo) -> Unit,
     onResetMiFitnessLogResult: () -> Unit,
@@ -397,6 +401,18 @@ fun WatchConnectionScreen(
                         }
                     }
                 }
+            }
+
+            // 1.5 Installed Watch Apps Manager (View & Delete .rpk apps directly on Mi Band 11)
+            item {
+                WatchAppsManagerCard(
+                    watchAppsState = uiState.watchAppsState,
+                    hasValidKey = hasValidKey,
+                    isBusyInstalling = isInstallingOverlay,
+                    onRefreshApps = onRefreshWatchApps,
+                    onDeleteApp = onDeleteWatchApp,
+                    onNeedAuthKey = { showLogGuideSheet = true }
+                )
             }
 
             // Inline recent Vela SPP/RPK diagnostic logs (visible right after tapping Install)

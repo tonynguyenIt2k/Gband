@@ -290,6 +290,22 @@ class XiaomiVelaProtoTest {
         val infoFields = XiaomiVelaProto.decodeProtoFieldsStrict(rpkInfo)!!
         assertEquals("com.aistudio.bandnav.mxbvkp", infoFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
         assertArrayEquals(sha, infoFields.first { it.fieldNumber == 2 }.bytesValue)
+
+        // Verify alternate flat RpkDel packet format as well
+        val flatPacket = XiaomiVelaProto.buildRpkDeleteFlatRequestPacket(
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            shaBytes = sha
+        )
+        val flatHeader = XiaomiVelaProto.inspectWearPacketHeader(flatPacket)
+        assertNotNull(flatHeader)
+        assertEquals(20, flatHeader!!.first)
+        assertEquals(3, flatHeader.second)
+        val flatTop = XiaomiVelaProto.decodeProtoFieldsStrict(flatPacket)!!
+        val flatRpkMsg = flatTop.first { it.fieldNumber == 22 && it.wireType == 2 }.bytesValue
+        val flatInfo = XiaomiVelaProto.decodeProtoFieldsStrict(flatRpkMsg)!!.first { it.fieldNumber == 5 }.bytesValue
+        val flatFields = XiaomiVelaProto.decodeProtoFieldsStrict(flatInfo)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", flatFields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertArrayEquals(sha, flatFields.first { it.fieldNumber == 2 }.bytesValue)
     }
 
     @Test

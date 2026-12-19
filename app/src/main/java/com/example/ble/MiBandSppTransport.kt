@@ -49,13 +49,25 @@ class MiBandSppTransport(
     }
 
     sealed interface SppUploadResult {
-        data class Success(val transportLabel: String, val bytesSent: Int) : SppUploadResult
+        data class Success(
+            val transportLabel: String,
+            val bytesSent: Int,
+            val installedApps: List<XiaomiVelaProto.RpkInstalledApp>? = null
+        ) : SppUploadResult
         data class Failed(
             val diagnostic: String,
             val rpkInstallStatus: Int? = null,
             val hadExistingSamePackage: Boolean = false,
             val watchChunkSize: Int = 12_288
         ) : SppUploadResult
+    }
+
+    sealed interface WatchAppsResult {
+        data class Success(
+            val apps: List<XiaomiVelaProto.RpkInstalledApp>,
+            val transportLabel: String
+        ) : WatchAppsResult
+        data class Failed(val diagnostic: String) : WatchAppsResult
     }
 
     private class AuthenticatedSppSession(
@@ -304,6 +316,260 @@ class MiBandSppTransport(
                 if (!reused) return@withContext false
             }
             false
+        }
+    }
+
+    private fun queryRpkListOnSession(
+        active: AuthenticatedSppSession,
+        timeoutMs: Long = 3_800L
+    ): List<XiaomiVelaProto.RpkInstalledApp>? {
+        val listProto = XiaomiVelaProto.buildRpkListRequestPacket()
+        val seq = active.txSeq++
+        val enc = XiaomiVelaProto.encryptDataPayload(
+            mode = active.activeCipherMode,
+            sessionKeys = active.sessionKeys,
+            plaintext = listProto,
+            counter = active.txEncCounter++
+        )
+        val frame = XiaomiVelaProto.buildDataFrame(
+            seq = seq,
+            channel = XiaomiVelaProto.CHANNEL_PB,
+            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+            payload = enc
+        )
+        safeWriteFrame(active.socket, active.out, frame, "WatchRpkList(seq=$seq)")
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(60L)
+            when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, rem)) {
+                is XiaomiVelaProto.FrameReadResult.StreamClosed -> return null
+                XiaomiVelaProto.FrameReadResult.Timeout -> return null
+                is XiaomiVelaProto.FrameReadResult.Frame -> {
+                    val f = res.frame
+                    if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                        safeWriteFrame(active.socket, active.out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK(WatchRpkList)")
+                        val rawPayload = f.body.copyOfRange(2, f.body.size)
+                        val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                        if (!active.seenRxSignatures.add(sig)) continue
+                        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                            opcode = f.body[1],
+                            rawPayload = rawPayload,
+                            frameSeq = f.seq,
+                            sessionKeys = active.sessionKeys,
+                            lockedMode = active.lockedCipherMode,
+                            expectedCounter = active.rxEncCounter
+                        )
+                        if (dec.verified) {
+                            active.rxEncCounter = maxOf(active.rxEncCounter + 1, dec.counterUsed + 1)
+                            if (dec.mode != null && active.lockedCipherMode == null) {
+                                active.lockedCipherMode = dec.mode
+                                active.activeCipherMode = dec.mode
+                            }
+                            val parsed = XiaomiVelaProto.parseRpkListResponse(dec.plaintext)
+                            if (parsed != null) return parsed
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun sendRpkDeleteOnSession(
+        active: AuthenticatedSppSession,
+        delProto: ByteArray,
+        label: String,
+        timeoutMs: Long = 2_200L
+    ): Boolean {
+        val seq = active.txSeq++
+        val enc = XiaomiVelaProto.encryptDataPayload(
+            mode = active.activeCipherMode,
+            sessionKeys = active.sessionKeys,
+            plaintext = delProto,
+            counter = active.txEncCounter++
+        )
+        val frame = XiaomiVelaProto.buildDataFrame(
+            seq = seq,
+            channel = XiaomiVelaProto.CHANNEL_PB,
+            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+            payload = enc
+        )
+        safeWriteFrame(active.socket, active.out, frame, "$label(seq=$seq)")
+
+        var ackedOrReplied = false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(60L)
+            when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, rem)) {
+                is XiaomiVelaProto.FrameReadResult.StreamClosed -> break
+                XiaomiVelaProto.FrameReadResult.Timeout -> break
+                is XiaomiVelaProto.FrameReadResult.Frame -> {
+                    val f = res.frame
+                    if (f.type == XiaomiVelaProto.FRAME_ACK && f.seq == (seq and 0xFF)) {
+                        ackedOrReplied = true
+                    } else if (f.type == XiaomiVelaProto.FRAME_DATA && f.body.size > 2) {
+                        safeWriteFrame(active.socket, active.out, XiaomiVelaProto.buildAckFrame(f.seq), "ACK($label)")
+                        val rawPayload = f.body.copyOfRange(2, f.body.size)
+                        val sig = "${f.seq}:${rawPayload.contentHashCode()}"
+                        if (!active.seenRxSignatures.add(sig)) continue
+                        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+                            opcode = f.body[1],
+                            rawPayload = rawPayload,
+                            frameSeq = f.seq,
+                            sessionKeys = active.sessionKeys,
+                            lockedMode = active.lockedCipherMode,
+                            expectedCounter = active.rxEncCounter
+                        )
+                        if (dec.verified) {
+                            active.rxEncCounter = maxOf(active.rxEncCounter + 1, dec.counterUsed + 1)
+                            if (dec.mode != null && active.lockedCipherMode == null) {
+                                active.lockedCipherMode = dec.mode
+                                active.activeCipherMode = dec.mode
+                            }
+                            if (dec.packetType == XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP) {
+                                onLog(
+                                    "Vela RPK",
+                                    "Đồng hồ phản hồi $label (sub=${dec.packetId}, hex=${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 32)})",
+                                    true
+                                )
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return ackedOrReplied
+    }
+
+    /**
+     * Queries all installed third-party QuickApps (`.rpk`) directly from Mi Band 11 via Vela-v5 `RpkList` (`type=20, sub=0`).
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun queryInstalledRpkAppsOverSpp(
+        macAddress: String,
+        authKeyHex: String
+    ): WatchAppsResult = sppMutex.withLock {
+        withContext(Dispatchers.IO) {
+            closeLiveNavSession()
+            val authRes = openAndAuthenticateSpp(
+                macAddress = macAddress,
+                authKeyHex = authKeyHex,
+                onStatus = { _, _ -> },
+                verboseLogs = false
+            )
+            val active = when (authRes) {
+                is SppAuthResult.Ready -> authRes.session
+                is SppAuthResult.Failed -> {
+                    onLog("Vela RPK", "Chưa kết nối được SPP để đọc ứng dụng: ${authRes.diagnostic}", false)
+                    return@withContext WatchAppsResult.Failed(authRes.diagnostic)
+                }
+            }
+
+            try {
+                val apps = queryRpkListOnSession(active, timeoutMs = 4_000L)
+                if (apps != null) {
+                    val summary = if (apps.isEmpty()) {
+                        "Đồng hồ chưa cài ứng dụng bên thứ 3 nào (0 app)"
+                    } else {
+                        "Đã đọc ${apps.size} ứng dụng trên đồng hồ: " + apps.joinToString(", ") { it.name }
+                    }
+                    onLog("Vela RPK", summary, true)
+                    WatchAppsResult.Success(apps = apps, transportLabel = active.transportLabel)
+                } else {
+                    val msg = "Đồng hồ không trả về danh sách ứng dụng (RpkList hết thời gian chờ). Hãy thử lại."
+                    onLog("Vela RPK", msg, false)
+                    WatchAppsResult.Failed(msg)
+                }
+            } catch (e: IOException) {
+                val msg = "Mất kết nối SPP khi đọc danh sách ứng dụng: ${e.message ?: "socket đóng"}"
+                onLog("Vela RPK", msg, false)
+                WatchAppsResult.Failed(msg)
+            } finally {
+                active.closeQuietly()
+            }
+        }
+    }
+
+    /**
+     * Uninstalls a third-party QuickApp (`.rpk`) from Mi Band 11 via Vela-v5 `RpkDel` (`type=20, sub=3`)
+     * and re-queries `RpkList` (`type=20, sub=0`) to strictly verify removal on the watch.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun deleteInstalledRpkAppOverSpp(
+        macAddress: String,
+        authKeyHex: String,
+        app: XiaomiVelaProto.RpkInstalledApp
+    ): WatchAppsResult = sppMutex.withLock {
+        withContext(Dispatchers.IO) {
+            closeLiveNavSession()
+            val authRes = openAndAuthenticateSpp(
+                macAddress = macAddress,
+                authKeyHex = authKeyHex,
+                onStatus = { _, _ -> },
+                verboseLogs = false
+            )
+            val active = when (authRes) {
+                is SppAuthResult.Ready -> authRes.session
+                is SppAuthResult.Failed -> {
+                    onLog("Vela RPK", "Chưa kết nối được SPP để xoá ứng dụng: ${authRes.diagnostic}", false)
+                    return@withContext WatchAppsResult.Failed(authRes.diagnostic)
+                }
+            }
+
+            try {
+                // Refresh SHA from watch if caller did not have raw shaBytes
+                val beforeList = queryRpkListOnSession(active, timeoutMs = 2_800L)
+                val liveMatch = beforeList?.firstOrNull { it.packageId.equals(app.packageId, ignoreCase = true) }
+                if (beforeList != null && liveMatch == null) {
+                    onLog("Vela RPK", "Ứng dụng ${app.name} (${app.packageId}) đã không còn trên đồng hồ", true)
+                    return@withContext WatchAppsResult.Success(apps = beforeList, transportLabel = active.transportLabel)
+                }
+                val resolvedSha = when {
+                    liveMatch != null && liveMatch.shaBytes.isNotEmpty() -> liveMatch.shaBytes
+                    app.shaBytes.isNotEmpty() -> app.shaBytes
+                    else -> ByteArray(0)
+                }
+
+                // Attempt 1: Standard nested RpkDel { rpkInfoList(1) { id(1), sha(2) } }
+                onLog("Vela RPK", "Đang gửi lệnh xoá ${app.name} (${app.packageId}) khỏi đồng hồ…", true)
+                val primaryDel = XiaomiVelaProto.buildRpkDeleteRequestPacket(app.packageId, resolvedSha)
+                sendRpkDeleteOnSession(active, primaryDel, "RpkDelNested")
+                Thread.sleep(500L)
+
+                var afterList = queryRpkListOnSession(active, timeoutMs = 3_200L)
+                var stillPresent = afterList?.any { it.packageId.equals(app.packageId, ignoreCase = true) } ?: true
+
+                // Attempt 2: Alternate flat RpkDel { id(1), sha(2) } directly under field 5
+                if (stillPresent && active.isAlive()) {
+                    onLog("Vela RPK", "Thử định dạng RpkDel phẳng cho ${app.packageId}…", true)
+                    val flatDel = XiaomiVelaProto.buildRpkDeleteFlatRequestPacket(app.packageId, resolvedSha)
+                    sendRpkDeleteOnSession(active, flatDel, "RpkDelFlat")
+                    Thread.sleep(500L)
+                    afterList = queryRpkListOnSession(active, timeoutMs = 3_200L)
+                    stillPresent = afterList?.any { it.packageId.equals(app.packageId, ignoreCase = true) } ?: true
+                }
+
+                if (afterList != null && !stillPresent) {
+                    onLog("Vela RPK", "Đã xoá thành công ${app.name} (${app.packageId}) khỏi Mi Band 11!", true)
+                    WatchAppsResult.Success(apps = afterList, transportLabel = active.transportLabel)
+                } else if (afterList != null) {
+                    val msg = "Đồng hồ chưa xoá được ${app.name} (${app.packageId}) — ứng dụng vẫn còn trong danh sách (${afterList.size} app)."
+                    onLog("Vela RPK", msg, false)
+                    WatchAppsResult.Failed(msg)
+                } else {
+                    val msg = "Đã gửi lệnh xoá ${app.name} nhưng không đọc lại được danh sách để xác minh. Hãy bấm Làm mới để kiểm tra."
+                    onLog("Vela RPK", msg, false)
+                    WatchAppsResult.Failed(msg)
+                }
+            } catch (e: IOException) {
+                val msg = "Mất kết nối SPP khi xoá ứng dụng: ${e.message ?: "socket đóng"}"
+                onLog("Vela RPK", msg, false)
+                WatchAppsResult.Failed(msg)
+            } finally {
+                active.closeQuietly()
+            }
         }
     }
 
@@ -1674,7 +1940,11 @@ class MiBandSppTransport(
                     "Xác minh thành công! $rpkPackageId đã có trong danh sách ứng dụng của đồng hồ ($total bytes, $totalSlicesSent gói).",
                     true
                 )
-                return@withContext SppUploadResult.Success("$activeLabel (Vela-v5 • Đã xác minh trên đồng hồ)", total)
+                return@withContext SppUploadResult.Success(
+                    transportLabel = "$activeLabel (Vela-v5 • Đã xác minh trên đồng hồ)",
+                    bytesSent = total,
+                    installedApps = installedApps
+                )
             }
 
             if (installedApps != null) {

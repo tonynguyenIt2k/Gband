@@ -8,6 +8,8 @@ import com.example.ble.MiBandBleManager
 import com.example.ble.RenderedBandFrame
 import com.example.ble.RpkInstallState
 import com.example.ble.VelaQuickAppInstaller
+import com.example.ble.WatchAppsState
+import com.example.ble.XiaomiVelaProto
 import com.example.model.BandNavPreferences
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
@@ -81,6 +83,7 @@ class BandNavRepository(private val appContext: Context) {
     )
 
     val rpkInstallState: StateFlow<RpkInstallState> = velaInstaller.installState
+    val watchAppsState: StateFlow<WatchAppsState> = velaInstaller.watchAppsState
     private val _bundledRpkInfo = MutableStateFlow(
         BundledRpkInfo(VelaQuickAppInstaller.BUNDLED_RPK_ASSET, 0, true)
     )
@@ -778,6 +781,21 @@ class BandNavRepository(private val appContext: Context) {
 
     suspend fun exportBundledRpk(uri: Uri): Boolean {
         return velaInstaller.exportBundledRpkToUri(uri)
+    }
+
+    suspend fun refreshInstalledWatchApps(authKeyHex: String) {
+        velaInstaller.refreshInstalledWatchApps(
+            authKeyHex = authKeyHex,
+            targetMacAddress = preferences.value.lastDeviceAddress
+        )
+    }
+
+    suspend fun deleteInstalledWatchApp(app: XiaomiVelaProto.RpkInstalledApp, authKeyHex: String) {
+        velaInstaller.deleteWatchApp(
+            app = app,
+            authKeyHex = authKeyHex,
+            targetMacAddress = preferences.value.lastDeviceAddress
+        )
     }
 
     fun resetRpkInstallState() {

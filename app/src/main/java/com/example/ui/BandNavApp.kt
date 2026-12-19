@@ -500,6 +500,8 @@ fun BandNavApp(
                                         )
                                     },
                                     onExportRpkFile = { exportRpkLauncher.launch("bandnav11.rpk") },
+                                    onRefreshWatchApps = viewModel::refreshInstalledWatchApps,
+                                    onDeleteWatchApp = viewModel::deleteInstalledWatchApp,
                                     onPickMiFitnessLogFile = {
                                         pickMiFitnessLogLauncher.launch(
                                             arrayOf(

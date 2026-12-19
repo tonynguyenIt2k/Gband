@@ -9,6 +9,8 @@ import com.example.BuildConfig
 import com.example.ble.BundledRpkInfo
 import com.example.ble.RenderedBandFrame
 import com.example.ble.RpkInstallState
+import com.example.ble.WatchAppsState
+import com.example.ble.XiaomiVelaProto
 import com.example.model.AppThemeMode
 import com.example.model.BandDisplayMode
 import com.example.model.BandNavPreferences
@@ -80,6 +82,7 @@ data class BandNavUiState(
     val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
     val latestRenderedFrame: RenderedBandFrame? = null,
     val rpkInstallState: RpkInstallState = RpkInstallState.Idle,
+    val watchAppsState: WatchAppsState = WatchAppsState.Idle,
     val bundledRpkInfo: BundledRpkInfo = BundledRpkInfo("bandnav11.rpk", 0, false),
     val lastBleError: String? = null,
     val miFitnessLogResult: MiFitnessLogParseResult = MiFitnessLogParseResult.Idle
@@ -121,7 +124,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.lastBleError,
         _miFitnessLogResult,
         repo.inAppNavigation,
-        repo.bundledRpkInfo
+        repo.bundledRpkInfo,
+        repo.watchAppsState
     ) { values ->
         SecondarySnapshot(
             isScanning = values[0] as Boolean,
@@ -136,7 +140,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             lastBleError = values[9] as String?,
             miFitnessLogResult = values[10] as MiFitnessLogParseResult,
             inAppNavigation = values[11] as InAppNavigationState,
-            bundledRpkInfo = values[12] as BundledRpkInfo
+            bundledRpkInfo = values[12] as BundledRpkInfo,
+            watchAppsState = values[13] as WatchAppsState
         )
     }
 
@@ -158,6 +163,7 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             updateCheckResult = sec.updateCheckResult,
             latestRenderedFrame = sec.latestRenderedFrame,
             rpkInstallState = sec.rpkInstallState,
+            watchAppsState = sec.watchAppsState,
             bundledRpkInfo = sec.bundledRpkInfo,
             lastBleError = sec.lastBleError,
             miFitnessLogResult = sec.miFitnessLogResult
@@ -192,7 +198,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         val lastBleError: String?,
         val miFitnessLogResult: MiFitnessLogParseResult,
         val inAppNavigation: InAppNavigationState,
-        val bundledRpkInfo: BundledRpkInfo
+        val bundledRpkInfo: BundledRpkInfo,
+        val watchAppsState: WatchAppsState
     )
 
     init {
@@ -474,6 +481,20 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val ok = repo.exportBundledRpk(uri)
             onResult(ok)
+        }
+    }
+
+    fun refreshInstalledWatchApps() {
+        val currentKey = uiState.value.preferences.xiaomiAuthKey
+        viewModelScope.launch {
+            repo.refreshInstalledWatchApps(currentKey)
+        }
+    }
+
+    fun deleteInstalledWatchApp(app: XiaomiVelaProto.RpkInstalledApp) {
+        val currentKey = uiState.value.preferences.xiaomiAuthKey
+        viewModelScope.launch {
+            repo.deleteInstalledWatchApp(app, currentKey)
         }
     }
 

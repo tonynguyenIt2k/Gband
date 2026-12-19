@@ -41,6 +41,25 @@ data class BundledRpkInfo(
     val isSingleBlockCompact: Boolean get() = sizeBytes in 1..12_288
 }
 
+sealed interface WatchAppsState {
+    data object Idle : WatchAppsState
+    data class Loading(
+        val label: String,
+        val cachedApps: List<XiaomiVelaProto.RpkInstalledApp> = emptyList(),
+        val deletingPackageId: String? = null
+    ) : WatchAppsState
+
+    data class Loaded(
+        val apps: List<XiaomiVelaProto.RpkInstalledApp>,
+        val statusMessage: String? = null
+    ) : WatchAppsState
+
+    data class Error(
+        val message: String,
+        val cachedApps: List<XiaomiVelaProto.RpkInstalledApp> = emptyList()
+    ) : WatchAppsState
+}
+
 /**
  * Handles loading the bundled Xiaomi Vela QuickApp (`bandnav11.rpk`), validating the user's
  * 32-hex-char Xiaomi AuthKey, running the BLE/SPP Auth + RPK transfer when the band responds,
@@ -58,6 +77,9 @@ class VelaQuickAppInstaller(
 
     private val _installState = MutableStateFlow<RpkInstallState>(RpkInstallState.Idle)
     val installState: StateFlow<RpkInstallState> = _installState.asStateFlow()
+
+    private val _watchAppsState = MutableStateFlow<WatchAppsState>(WatchAppsState.Idle)
+    val watchAppsState: StateFlow<WatchAppsState> = _watchAppsState.asStateFlow()
 
     fun isValidAuthKey(raw: String): Boolean {
         val cleaned = raw.trim().replace(" ", "")
@@ -338,11 +360,186 @@ class VelaQuickAppInstaller(
                 _installState.value = RpkInstallState.Completed(
                     "Đã cài xong $displayName (${finalRes.bytesSent} bytes) qua ${finalRes.transportLabel} lên $resolvedName!"
                 )
+                finalRes.installedApps?.let { latestApps ->
+                    _watchAppsState.value = WatchAppsState.Loaded(
+                        apps = latestApps,
+                        statusMessage = "Đã cập nhật ${latestApps.size} ứng dụng trên đồng hồ"
+                    )
+                }
             }
             is MiBandSppTransport.SppUploadResult.Failed -> {
                 _installState.value = RpkInstallState.NeedsCompanionFallback(finalRes.diagnostic)
                 onLog("Vela RPK", "Chưa cài thành công lên đồng hồ — xem chi tiết nhật ký SPP", false)
             }
+        }
+    }
+
+    private fun currentCachedWatchApps(): List<XiaomiVelaProto.RpkInstalledApp> = when (val s = _watchAppsState.value) {
+        is WatchAppsState.Loaded -> s.apps
+        is WatchAppsState.Loading -> s.cachedApps
+        is WatchAppsState.Error -> s.cachedApps
+        WatchAppsState.Idle -> emptyList()
+    }
+
+    suspend fun refreshInstalledWatchApps(
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val currentInstall = _installState.value
+        if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
+            return@withContext
+        }
+        val cached = currentCachedWatchApps()
+        val cleanedKey = authKeyHex.trim().replace(" ", "")
+        if (!isValidAuthKey(cleanedKey)) {
+            _watchAppsState.value = WatchAppsState.Error(
+                message = "Chưa có AuthKey 32 ký tự hex từ nhật ký Mi Fitness. Hãy nhập nhật ký trước để xem ứng dụng trên đồng hồ.",
+                cachedApps = cached
+            )
+            return@withContext
+        }
+
+        val conn = bleManager.connectionState.value
+        val resolvedMac = when (conn) {
+            is BleConnectionState.Connected -> conn.address
+            is BleConnectionState.CompanionBridge -> conn.address
+            else -> targetMacAddress?.trim().orEmpty()
+        }
+        if (resolvedMac.isBlank()) {
+            _watchAppsState.value = WatchAppsState.Error(
+                message = "Chưa có địa chỉ MAC đồng hồ. Hãy kết nối hoặc nhập nhật ký Mi Fitness trước.",
+                cachedApps = cached
+            )
+            return@withContext
+        }
+
+        _watchAppsState.value = WatchAppsState.Loading(
+            label = "Đang đọc danh sách ứng dụng trên Mi Band 11…",
+            cachedApps = cached
+        )
+
+        sppTransport.closeLiveNavSession()
+        val pausedBle = bleManager.pauseBleForSpp()
+        delay(if (pausedBle) 700L else 150L)
+
+        var lastRes: MiBandSppTransport.WatchAppsResult = MiBandSppTransport.WatchAppsResult.Failed("Chưa đọc được danh sách")
+        try {
+            for (attempt in 1..2) {
+                if (attempt > 1) {
+                    _watchAppsState.value = WatchAppsState.Loading(
+                        label = "Đang thử đọc lại danh sách ứng dụng (lần $attempt/2)…",
+                        cachedApps = cached
+                    )
+                    delay(750L)
+                }
+                lastRes = sppTransport.queryInstalledRpkAppsOverSpp(
+                    macAddress = resolvedMac,
+                    authKeyHex = cleanedKey
+                )
+                if (lastRes is MiBandSppTransport.WatchAppsResult.Success) break
+                val failedMsg = (lastRes as MiBandSppTransport.WatchAppsResult.Failed).diagnostic
+                if (isNonRetryableRejection(failedMsg)) break
+            }
+        } finally {
+            if (pausedBle) {
+                bleManager.resumeBleAfterSpp(autoReconnect = true)
+            }
+        }
+
+        _watchAppsState.value = when (val r = lastRes) {
+            is MiBandSppTransport.WatchAppsResult.Success -> WatchAppsState.Loaded(
+                apps = r.apps,
+                statusMessage = if (r.apps.isEmpty()) {
+                    "Đồng hồ chưa cài ứng dụng bên thứ 3 nào"
+                } else {
+                    "Tìm thấy ${r.apps.size} ứng dụng trên đồng hồ (${r.transportLabel})"
+                }
+            )
+            is MiBandSppTransport.WatchAppsResult.Failed -> WatchAppsState.Error(
+                message = r.diagnostic,
+                cachedApps = cached
+            )
+        }
+    }
+
+    suspend fun deleteWatchApp(
+        app: XiaomiVelaProto.RpkInstalledApp,
+        authKeyHex: String,
+        targetMacAddress: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val currentInstall = _installState.value
+        if (currentInstall is RpkInstallState.Authenticating || currentInstall is RpkInstallState.Transferring) {
+            return@withContext
+        }
+        val cached = currentCachedWatchApps()
+        val cleanedKey = authKeyHex.trim().replace(" ", "")
+        if (!isValidAuthKey(cleanedKey)) {
+            _watchAppsState.value = WatchAppsState.Error(
+                message = "Chưa có AuthKey 32 ký tự hex để xoá ứng dụng trên đồng hồ.",
+                cachedApps = cached
+            )
+            return@withContext
+        }
+
+        val conn = bleManager.connectionState.value
+        val resolvedMac = when (conn) {
+            is BleConnectionState.Connected -> conn.address
+            is BleConnectionState.CompanionBridge -> conn.address
+            else -> targetMacAddress?.trim().orEmpty()
+        }
+        if (resolvedMac.isBlank()) {
+            _watchAppsState.value = WatchAppsState.Error(
+                message = "Chưa có địa chỉ MAC đồng hồ để xoá ứng dụng.",
+                cachedApps = cached
+            )
+            return@withContext
+        }
+
+        _watchAppsState.value = WatchAppsState.Loading(
+            label = "Đang xoá ${app.name} khỏi Mi Band 11…",
+            cachedApps = cached,
+            deletingPackageId = app.packageId
+        )
+
+        sppTransport.closeLiveNavSession()
+        val pausedBle = bleManager.pauseBleForSpp()
+        delay(if (pausedBle) 700L else 150L)
+
+        var lastRes: MiBandSppTransport.WatchAppsResult = MiBandSppTransport.WatchAppsResult.Failed("Chưa xoá được ứng dụng")
+        try {
+            for (attempt in 1..2) {
+                if (attempt > 1) {
+                    _watchAppsState.value = WatchAppsState.Loading(
+                        label = "Đang thử xoá lại ${app.name} (lần $attempt/2)…",
+                        cachedApps = cached,
+                        deletingPackageId = app.packageId
+                    )
+                    delay(750L)
+                }
+                lastRes = sppTransport.deleteInstalledRpkAppOverSpp(
+                    macAddress = resolvedMac,
+                    authKeyHex = cleanedKey,
+                    app = app
+                )
+                if (lastRes is MiBandSppTransport.WatchAppsResult.Success) break
+                val failedMsg = (lastRes as MiBandSppTransport.WatchAppsResult.Failed).diagnostic
+                if (isNonRetryableRejection(failedMsg)) break
+            }
+        } finally {
+            if (pausedBle) {
+                bleManager.resumeBleAfterSpp(autoReconnect = true)
+            }
+        }
+
+        _watchAppsState.value = when (val r = lastRes) {
+            is MiBandSppTransport.WatchAppsResult.Success -> WatchAppsState.Loaded(
+                apps = r.apps,
+                statusMessage = "Đã xoá ${app.name} khỏi đồng hồ (còn ${r.apps.size} ứng dụng)"
+            )
+            is MiBandSppTransport.WatchAppsResult.Failed -> WatchAppsState.Error(
+                message = r.diagnostic,
+                cachedApps = cached
+            )
         }
     }
 

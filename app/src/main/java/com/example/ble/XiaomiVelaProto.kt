@@ -31,6 +31,7 @@ object XiaomiVelaProto {
     // L2 Channels
     const val CHANNEL_PB: Byte = 0x01
     const val CHANNEL_MASS: Byte = 0x02
+    const val CHANNEL_LYRA: Byte = 0x08 // Xiaomi Vela v5 Lyra / companion interconnect channel
 
     // L2 Opcodes
     const val OPCODE_PLAIN: Byte = 0x01
@@ -55,6 +56,7 @@ object XiaomiVelaProto {
     const val RPK_SUBTYPE_INSTALL = 1 // Command { type=20, subtype=1, rpkMessage { rpkInfo } }
     const val RPK_SUBTYPE_DELETE = 3  // Command { type=20, subtype=3, rpkMessage { rpkDel } }
     const val RPK_SUBTYPE_MESSAGE = 4 // Command { type=20, subtype=4, rpkMessage { appMsg } }
+    const val RPK_SUBTYPE_APP_DATA = 5 // Alternate Vela-v5 ThirdPartyApp message subtype
     const val INTERCONNECT_ID_SEND = 1 // Command { type=26, subtype=1, mis(28) { msg(1) { pkg, data } } }
 
     const val MASS_DATA_TYPE_QUICK_APP = 64  // 0x40 (64 decimal): Verified Vela-v5 QuickApp (.rpk)
@@ -593,6 +595,31 @@ object XiaomiVelaProto {
         val altHdr = inspectWearPacketHeader(altPt)
         if (altHdr != null) {
             return DecryptedPacketResult(altPt, true, DataCipherMode.AES_CTR_KEY_AS_IV, 0, altHdr.first, altHdr.second)
+        }
+
+        // Pass 4: Non-WearPacket channel payloads (e.g. Channel 8 Lyra / raw JSON / interconnect proto)
+        // when we already locked the session's verified AES-CTR cipher mode.
+        if (lockedMode != null && !lockedMode.isCcm) {
+            val countersForLocked = when (lockedMode) {
+                DataCipherMode.AES_CTR_KEY_AS_IV,
+                DataCipherMode.AES_CTR_NONCE_ZERO,
+                DataCipherMode.AES_CTR_NONCE_BE1 -> listOf(0)
+                else -> candidateCounters.toList()
+            }
+            for (ctr in countersForLocked) {
+                val iv = buildCtrIv16(lockedMode, sessionKeys.decKey, sessionKeys.decNonce, ctr)
+                val pt = aes128CtrTransform(sessionKeys.decKey, iv, rawPayload)
+                val utf8 = pt.toString(Charsets.UTF_8)
+                val trimmed = utf8.trim()
+                val looksStructured = (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+                    utf8.contains("com.aistudio") ||
+                    utf8.contains("bandnav") ||
+                    utf8.contains("\"hello\"") ||
+                    decodeProtoFieldsStrict(pt) != null
+                if (looksStructured) {
+                    return DecryptedPacketResult(pt, true, lockedMode, ctr, null, null)
+                }
+            }
         }
 
         // None matched cleanly — return rawPayload with verified=false for accurate diagnostic logging
@@ -1228,13 +1255,14 @@ object XiaomiVelaProto {
     }
 
     /**
-     * Builds a Vela-v5 ThirdPartyApp (`WearPacket { type=20, id=4, rpkMessage(22) }`)
+     * Builds a Vela-v5 ThirdPartyApp (`WearPacket { type=20, id=4/5, rpkMessage(22) }`)
      * JSON/binary message envelope addressed to a QuickApp package on Xiaomi Smart Band 11.
      */
     fun buildThirdPartyAppMessagePacket(
         packageId: String,
         payloadBytes: ByteArray,
-        shaBytes: ByteArray = ByteArray(0)
+        shaBytes: ByteArray = ByteArray(0),
+        subtype: Int = RPK_SUBTYPE_MESSAGE
     ): ByteArray {
         val appMsg = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
             encodeBytesField(2, payloadBytes) +
@@ -1242,8 +1270,86 @@ object XiaomiVelaProto {
         val rpkMessage = encodeBytesField(6, appMsg)
         val containerFieldNum = PACKET_TYPE_THIRDPARTY_APP + 2 // 22
         return encodeVarintField(1, PACKET_TYPE_THIRDPARTY_APP.toLong()) +
-            encodeVarintField(2, RPK_SUBTYPE_MESSAGE.toLong()) +
+            encodeVarintField(2, subtype.toLong()) +
             encodeBytesField(containerFieldNum, rpkMessage)
+    }
+
+    /**
+     * Builds a Vela-v5 Channel 8 (`CHANNEL_LYRA`) Interconnect protobuf payload addressed to
+     * an installed QuickApp package.
+     */
+    fun buildLyraInterconnectPayload(
+        packageId: String,
+        payloadBytes: ByteArray,
+        shaBytes: ByteArray = ByteArray(0)
+    ): ByteArray {
+        return encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes) +
+            if (shaBytes.isNotEmpty()) encodeBytesField(3, shaBytes) else ByteArray(0)
+    }
+
+    data class WatchPackageQuery(
+        val l2Channel: Byte,
+        val packetType: Int?,
+        val packetId: Int?,
+        val outerFieldNum: Int?,
+        val innerFieldNum: Int?,
+        val packageId: String,
+        val summary: String
+    )
+
+    /**
+     * Detects binary watch -> phone companion status/diagnosis queries referencing our QuickApp
+     * package ID (e.g. triggered by `@system.interconnect` `getReadyState()` or `diagnosis()`).
+     */
+    fun inspectIncomingWatchPackageQuery(
+        l2Channel: Byte,
+        decryptedPayload: ByteArray,
+        targetPackageId: String = "com.aistudio.bandnav.mxbvkp"
+    ): WatchPackageQuery? {
+        if (decryptedPayload.isEmpty()) return null
+        val utf8 = decryptedPayload.toString(Charsets.UTF_8)
+        if (!utf8.contains(targetPackageId, ignoreCase = true) && !utf8.contains("bandnav", ignoreCase = true)) {
+            return null
+        }
+        val top = decodeProtoFields(decryptedPayload)
+        val pktType = top.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt()
+        val pktId = top.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
+        val outer = top.firstOrNull { it.wireType == 2 && it.bytesValue.toString(Charsets.UTF_8).contains("bandnav", ignoreCase = true) }
+        val inner = outer?.let { o ->
+            decodeProtoFields(o.bytesValue).firstOrNull { it.wireType == 2 && it.bytesValue.toString(Charsets.UTF_8).contains("bandnav", ignoreCase = true) }
+        }
+        return WatchPackageQuery(
+            l2Channel = l2Channel,
+            packetType = pktType,
+            packetId = pktId,
+            outerFieldNum = outer?.fieldNumber,
+            innerFieldNum = inner?.fieldNumber,
+            packageId = targetPackageId,
+            summary = "ch=${l2Channel.toInt() and 0xFF},type=${pktType ?: -1},id=${pktId ?: -1},outer=f${outer?.fieldNumber ?: -1},inner=f${inner?.fieldNumber ?: -1}"
+        )
+    }
+
+    /**
+     * Builds an OK / Companion-Ready acknowledgement mirroring a watch-initiated package status query
+     * so `@system.interconnect` transitions from `status=2` (disconnected) to `status=1` (connected).
+     */
+    fun buildWatchPackageQueryAckReply(query: WatchPackageQuery): Pair<Byte, ByteArray>? {
+        val pktType = query.packetType ?: return null
+        val pktId = query.packetId ?: return null
+        val outerField = query.outerFieldNum ?: (pktType + 2)
+        val leaf = encodeStringField(1, query.packageId) +
+            encodeVarintField(2, 0L) + // status = 0 (OK / installed)
+            encodeVarintField(3, 1L)   // readyState = 1 (connected)
+        val outerBytes = if (query.innerFieldNum != null) {
+            encodeBytesField(query.innerFieldNum, leaf)
+        } else {
+            leaf
+        }
+        val pkt = encodeVarintField(1, pktType.toLong()) +
+            encodeVarintField(2, pktId.toLong()) +
+            encodeBytesField(outerField, outerBytes)
+        return query.l2Channel to pkt
     }
 
     /**

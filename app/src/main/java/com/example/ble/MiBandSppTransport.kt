@@ -155,6 +155,7 @@ class MiBandSppTransport(
     private var lastInterconnectPkgId: String = "com.aistudio.bandnav.mxbvkp"
     @Volatile
     private var lastHandshakeLoggedAtMs: Long = 0L
+    private val lastRxDiagnosticLogMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val _navLinkState = MutableStateFlow<WatchNavLinkState>(WatchNavLinkState.Disconnected)
     val navLinkState: StateFlow<WatchNavLinkState> = _navLinkState.asStateFlow()
@@ -263,17 +264,44 @@ class MiBandSppTransport(
                                         // Best-effort instant replay
                                     }
                                 }
-                            } else if (dec.verified && (
-                                    dec.packetType == XiaomiVelaProto.PACKET_TYPE_INTERCONNECT ||
-                                        dec.packetType == XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP ||
-                                        dec.packetType == XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY
-                                    )
-                            ) {
-                                onLog(
-                                    "Vela IC",
-                                    "Phản hồi đồng hồ (ch=${l2Channel.toInt() and 0xFF}, type=${dec.packetType}, id=${dec.packetId}): ${XiaomiVelaProto.bytesToHexPreview(dec.plaintext, 28)}",
-                                    true
+                            } else {
+                                val pkgQuery = XiaomiVelaProto.inspectIncomingWatchPackageQuery(
+                                    l2Channel = l2Channel,
+                                    decryptedPayload = inspectedBytes,
+                                    targetPackageId = lastInterconnectPkgId
                                 )
+                                if (pkgQuery != null) {
+                                    onLog(
+                                        "Vela IC",
+                                        "Đồng hồ hỏi trạng thái app (${pkgQuery.summary}) hex=${XiaomiVelaProto.bytesToHexPreview(inspectedBytes, 32)}",
+                                        true
+                                    )
+                                    XiaomiVelaProto.buildWatchPackageQueryAckReply(pkgQuery)?.let { (ackCh, ackPkt) ->
+                                        try {
+                                            sendEncryptedFrameAsync(active, ackCh, ackPkt, "WatchAppQueryAck")
+                                        } catch (_: Exception) {
+                                            // Best-effort companion ready reply
+                                        }
+                                    }
+                                } else {
+                                    val logKey = "${l2Channel.toInt() and 0xFF}:${dec.packetType ?: -1}:${dec.packetId ?: -1}:${dec.verified}"
+                                    val now = System.currentTimeMillis()
+                                    val prev = lastRxDiagnosticLogMs[logKey] ?: 0L
+                                    if (now - prev > 10_000L) {
+                                        lastRxDiagnosticLogMs[logKey] = now
+                                        val ascii = inspectedBytes
+                                            .filter { it in 32..126 }
+                                            .toByteArray()
+                                            .toString(Charsets.US_ASCII)
+                                            .take(36)
+                                        val asciiSuffix = if (ascii.length >= 4) " txt=\"$ascii\"" else ""
+                                        onLog(
+                                            "Vela RX",
+                                            "ch=${l2Channel.toInt() and 0xFF} op=${opcode.toInt() and 0xFF} ok=${dec.verified} t=${dec.packetType ?: "-"} id=${dec.packetId ?: "-"} hex=${XiaomiVelaProto.bytesToHexPreview(inspectedBytes, 24)}$asciiSuffix",
+                                            true
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -421,7 +449,18 @@ class MiBandSppTransport(
         return PbSendOutcome(acked = acked, socketDied = socketDied, watchReplyInfo = replyInfo)
     }
 
+    private fun primeLiveNavSessionCipherAndSha(session: AuthenticatedSppSession) {
+        if (session.lockedCipherMode == null || cachedWatchAppSha.isEmpty()) {
+            try {
+                queryRpkListOnSession(session, timeoutMs = 1_400L)
+            } catch (_: Exception) {
+                // Non-fatal: continue with live session
+            }
+        }
+    }
+
     private fun attachLiveNavSession(session: AuthenticatedSppSession) {
+        primeLiveNavSessionCipherAndSha(session)
         liveNavSession = session
         startLiveSessionReader(session)
         val env = learnedEnvelope
@@ -459,7 +498,7 @@ class MiBandSppTransport(
                     attachLiveNavSession(authRes.session)
                     onLog(
                         "Vela NAV",
-                        "Đã mở kênh SPP dẫn đường trực tiếp (${authRes.session.transportLabel}) — mở BandNav 11 trên đồng hồ để đồng bộ",
+                        "Đã mở kênh SPP dẫn đường trực tiếp (${authRes.session.transportLabel}, cipher=${authRes.session.lockedCipherMode ?: authRes.session.activeCipherMode}) — mở BandNav 11 trên đồng hồ để đồng bộ",
                         true
                     )
                     true
@@ -563,24 +602,33 @@ class MiBandSppTransport(
                             }
                         } else {
                             // Probe known Xiaomi Vela-v5 QuickApp interconnect schemas until watch sends hello
-                            val candidates = listOf(
-                                Triple("NavMIS", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)),
-                                Triple("NavMISFlat", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectFlatMessagePacket(targetPkg, jsonBytes)),
-                                Triple("NavQAIC", XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha)),
-                                Triple("NavIC18", XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY, XiaomiVelaProto.buildLegacyInterconnectMessagePacket(targetPkg, jsonBytes))
+                            data class ProbeCandidate(
+                                val label: String,
+                                val channel: Byte,
+                                val expectedType: Int?,
+                                val payload: ByteArray
                             )
-                            for ((lbl, expType, pkt) in candidates) {
+                            val candidates = listOf(
+                                ProbeCandidate("NavMIS", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)),
+                                ProbeCandidate("NavMISFlat", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectFlatMessagePacket(targetPkg, jsonBytes)),
+                                ProbeCandidate("NavQAIC4", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha, XiaomiVelaProto.RPK_SUBTYPE_MESSAGE)),
+                                ProbeCandidate("NavQAIC5", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha, XiaomiVelaProto.RPK_SUBTYPE_APP_DATA)),
+                                ProbeCandidate("NavIC18", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY, XiaomiVelaProto.buildLegacyInterconnectMessagePacket(targetPkg, jsonBytes)),
+                                ProbeCandidate("NavLyra", XiaomiVelaProto.CHANNEL_LYRA, null, XiaomiVelaProto.buildLyraInterconnectPayload(targetPkg, jsonBytes, cachedWatchAppSha))
+                            )
+                            for (cand in candidates) {
                                 if (!active.isAlive()) {
                                     socketDied = true
                                     break
                                 }
                                 val out = sendEncryptedPbPacket(
                                     active = active,
-                                    plaintextProto = pkt,
-                                    label = lbl,
-                                    expectedReplyType = expType,
-                                    waitTimeoutMs = 450L,
-                                    waitForWatchReplyMs = 80L
+                                    plaintextProto = cand.payload,
+                                    label = cand.label,
+                                    channel = cand.channel,
+                                    expectedReplyType = cand.expectedType,
+                                    waitTimeoutMs = 380L,
+                                    waitForWatchReplyMs = 60L
                                 )
                                 if (out.socketDied) {
                                     socketDied = true

@@ -147,13 +147,30 @@ export default {
       s.cn.onopen = function () { s.ok = true; if (!s.lv) s.bd = 'SẴN'; s.hi() }
       s.cn.onclose = function () { s.ok = false; if (!s.lv) s.bd = 'CHỜ' }
       s.cn.onerror = function () { s.ok = false }
-      s.cn.onmessage = function (ev) { s.ok = true; if (ev && ev.data) s.rx(ev.data) }
+      s.cn.onmessage = function (ev) { s.ok = true; if (ev) s.rx(ev.data !== undefined ? ev.data : ev) }
+      s.dg()
       s.hi()
     } catch (e) { s.ok = false }
   },
 
+  dg: function () {
+    var s = this
+    try {
+      if (s.cn && s.cn.diagnosis) {
+        s.cn.diagnosis({
+          success: function (r) {
+            var st = r ? r.status : -1
+            if (st === 0) { s.ok = true; if (!s.lv) s.bd = 'SẴN'; s.hi() }
+            else if (!s.lv && st > 0) s.bd = 'E' + st
+          },
+          fail: function (d, c) { if (!s.lv && c) s.bd = 'E' + c }
+        })
+      }
+    } catch (e) {}
+  },
+
   hi: function () {
-    try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.4.4' } }) } catch (e) {}
+    try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.4.5' } }) } catch (e) {}
   },
 
   pl: function () {
@@ -169,6 +186,7 @@ export default {
 
   tap: function () {
     this.upd()
+    if (!this.ok) this.dg()
     this.hi()
     if (!this.lv) {
       this.di = (this.di + 1) % D.length

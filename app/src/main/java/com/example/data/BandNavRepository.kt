@@ -783,6 +783,13 @@ class BandNavRepository(private val appContext: Context) {
                             sendNotificationBanner = sendBannerOverSpp
                         )
                     )
+                } else if (importantTurnBanner) {
+                    val missing = when {
+                        targetMac.isBlank() -> "chưa chọn đồng hồ (MAC)"
+                        !velaInstaller.isValidAuthKey(prefs.xiaomiAuthKey) -> "chưa có AuthKey 32 ký tự"
+                        else -> "chế độ chỉ dùng cầu nối Mi Fitness"
+                    }
+                    appendLog("Vela NAV", "Chưa đẩy trực tiếp SPP ($missing) — hãy vào tab Kết nối để kết nối đồng hồ", false)
                 }
                 if (connectionState.value is BleConnectionState.Connected) {
                     bleSent = bleManager.sendDirectNavigationAlert(title, body, shouldVibrateStrong)

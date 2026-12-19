@@ -240,8 +240,8 @@ class XiaomiVelaProtoTest {
         assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
 
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        assertTrue("manifest.json must have versionCode 11", manifestText.contains("\"versionCode\": 11") || manifestText.contains("\"versionCode\":11"))
-        assertTrue("manifest.json must have versionName 1.4.4", manifestText.contains("\"1.4.4\""))
+        assertTrue("manifest.json must have versionCode 12", manifestText.contains("\"versionCode\": 12") || manifestText.contains("\"versionCode\":12"))
+        assertTrue("manifest.json must have versionName 1.4.5", manifestText.contains("\"1.4.5\""))
         assertTrue("manifest.json must not declare system.app", !manifestText.contains("system.app"))
         assertTrue("manifest.json must not declare system.brightness", !manifestText.contains("system.brightness"))
 
@@ -266,8 +266,8 @@ class XiaomiVelaProtoTest {
         val info = XiaomiVelaProto.extractRpkManifestInfo(rpkFile!!.readBytes())
         assertEquals("com.aistudio.bandnav.mxbvkp", info.packageId)
         assertEquals("BandNav 11", info.name)
-        assertEquals("1.4.4", info.versionName)
-        assertEquals(11, info.versionCode)
+        assertEquals("1.4.5", info.versionName)
+        assertEquals(12, info.versionCode)
     }
 
     @Test
@@ -342,7 +342,7 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.4.4\""))
+        assertTrue(manifestText.contains("\"1.4.5\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
@@ -451,5 +451,51 @@ class XiaomiVelaProtoTest {
         )
         assertEquals(5.toByte(), rawReplyCh)
         assertEquals("""{"type":"nav_stop"}""", rawReplyBytes.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun detectsWatchPackageQueryAndDecryptsLockedCtrLyraPayload() {
+        val queryInner = XiaomiVelaProto.encodeStringField(1, "com.aistudio.bandnav.mxbvkp")
+        val queryOuter = XiaomiVelaProto.encodeBytesField(2, queryInner)
+        val queryPacket = XiaomiVelaProto.encodeVarintField(1, 26L) +
+            XiaomiVelaProto.encodeVarintField(2, 3L) +
+            XiaomiVelaProto.encodeBytesField(28, queryOuter)
+
+        val parsedQuery = XiaomiVelaProto.inspectIncomingWatchPackageQuery(
+            l2Channel = XiaomiVelaProto.CHANNEL_PB,
+            decryptedPayload = queryPacket
+        )
+        assertNotNull(parsedQuery)
+        assertEquals(26, parsedQuery!!.packetType)
+        assertEquals(3, parsedQuery.packetId)
+        assertEquals(28, parsedQuery.outerFieldNum)
+        assertEquals(2, parsedQuery.innerFieldNum)
+
+        val ack = XiaomiVelaProto.buildWatchPackageQueryAckReply(parsedQuery)
+        assertNotNull(ack)
+        assertEquals(XiaomiVelaProto.CHANNEL_PB, ack!!.first)
+        val ackTop = XiaomiVelaProto.decodeProtoFieldsStrict(ack.second)!!
+        assertEquals(26L, ackTop.first { it.fieldNumber == 1 }.varintValue)
+        assertEquals(3L, ackTop.first { it.fieldNumber == 2 }.varintValue)
+
+        // Verify locked AES-CTR decrypts non-WearPacket Channel 8 (Lyra) JSON payload cleanly
+        val keys = XiaomiVelaProto.SessionKeys(
+            decKey = ByteArray(16) { (it + 1).toByte() },
+            encKey = ByteArray(16) { (it + 17).toByte() },
+            decNonce = byteArrayOf(1, 2, 3, 4),
+            encNonce = byteArrayOf(5, 6, 7, 8)
+        )
+        val lyraJson = """{"type":"hello","v":"1.4.5"}""".toByteArray(Charsets.UTF_8)
+        val ct = XiaomiVelaProto.aes128CtrTransform(keys.decKey, keys.decKey.copyOf(16), lyraJson)
+        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+            rawPayload = ct,
+            frameSeq = 1,
+            sessionKeys = keys,
+            lockedMode = XiaomiVelaProto.DataCipherMode.AES_CTR_KEY_AS_IV,
+            expectedCounter = 0
+        )
+        assertTrue("Locked AES-CTR must decrypt Channel 8 Lyra JSON payload", dec.verified)
+        assertEquals("""{"type":"hello","v":"1.4.5"}""", dec.plaintext.toString(Charsets.UTF_8))
     }
 }

@@ -1,7 +1,13 @@
 package com.example.util
 
 import android.app.Notification
+import android.content.Context
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
 import com.example.model.ManeuverType
 import com.example.model.NavigationStep
 import java.text.Normalizer
@@ -9,58 +15,159 @@ import java.util.Locale
 
 object MapsNotificationParser {
 
+    private val unicodeSpacesRegex = Regex("[\u00A0\u2007\u202F\u2009\u2002\u2003]+")
+
     private val distanceRegex = Regex(
-        pattern = """(\d+(?:[.,]\d+)?)\s*(km|m|mi|ft|mét|m\.)\b""",
+        pattern = """(\d+(?:[.,]\d+)?)\s*(km|mét|met|mi|ft|m)(?![\p{L}\p{N}])""",
         option = RegexOption.IGNORE_CASE
     )
 
     private val etaRegex = Regex(
-        pattern = """(\d+\s*(?:giờ|g|phút|ph|hr|h|min)(?:\s*\d+\s*(?:phút|ph|min))?)""",
+        pattern = """(\d+\s*(?:giờ|gio|g|phút|phut|ph|hr|h|min)(?:\s*\d+\s*(?:phút|phut|ph|min))?)""",
         option = RegexOption.IGNORE_CASE
     )
 
-    fun parseNotification(notification: Notification): NavigationStep? {
-        val extras: Bundle = notification.extras ?: return null
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+    private val clockRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
 
-        val combined = listOf(title, text, bigText, subText)
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
+    private val nextTurnRegex = Regex(
+        pattern = """(?:sau đó|tiếp theo|tiếp|then)\s*[:\-]?\s*(.+)""",
+        option = RegexOption.IGNORE_CASE
+    )
 
+    private fun normalizeSpaces(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return unicodeSpacesRegex.replace(raw, " ")
+            .replace("\n", " • ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractRemoteViewsTexts(remoteViews: RemoteViews?, context: Context?): List<String> {
+        if (remoteViews == null || context == null) return emptyList()
+        return try {
+            val container = FrameLayout(context)
+            val view = remoteViews.apply(context, container)
+            val collected = LinkedHashSet<String>()
+            fun walk(v: View) {
+                if (v is TextView) {
+                    val t = normalizeSpaces(v.text?.toString())
+                    if (t.isNotBlank() && t.length <= 160) {
+                        collected.add(t)
+                    }
+                } else if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        walk(v.getChildAt(i))
+                    }
+                }
+            }
+            walk(view)
+            collected.toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun parseNotification(notification: Notification, context: Context? = null): NavigationStep? {
+        val extras: Bundle = notification.extras ?: Bundle.EMPTY
+        val title = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        val titleBig = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString())
+        val text = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        val bigText = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
+        val subText = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
+        val summaryText = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString())
+        val infoText = normalizeSpaces(extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString())
+        val ticker = normalizeSpaces(notification.tickerText?.toString())
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { normalizeSpaces(it?.toString()).takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+
+        val remoteTexts = if (context != null && (title.isBlank() || text.isBlank() || distanceRegex.find("$title $text $bigText") == null)) {
+            (extractRemoteViewsTexts(notification.bigContentView, context) +
+                extractRemoteViewsTexts(notification.contentView, context))
+                .distinct()
+        } else {
+            emptyList()
+        }
+
+        val allSegments = LinkedHashSet<String>().apply {
+            listOf(title, titleBig, text, bigText, subText, summaryText, infoText, ticker)
+                .filter { it.isNotBlank() }
+                .forEach { add(it) }
+            textLines.forEach { add(it) }
+            remoteTexts.forEach { add(it) }
+        }.toList()
+
+        val combined = allSegments.joinToString(" • ")
         if (combined.isBlank()) return null
+
+        val isOngoingNav = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+            notification.category == Notification.CATEGORY_NAVIGATION
 
         // Ignore non-navigation Google Maps promos/reviews
         val lower = combined.lowercase(Locale.getDefault())
-        if (!isLikelyNavigation(lower, title, text, subText)) {
+        if (!isLikelyNavigation(lower, combined, isOngoingNav)) {
             return null
         }
 
-        val distanceMatch = distanceRegex.find(title) ?: distanceRegex.find(text) ?: distanceRegex.find(bigText)
+        val primaryTitle = title.ifBlank { titleBig }.ifBlank { remoteTexts.firstOrNull().orEmpty() }
+        val primaryText = bigText.ifBlank { text }.ifBlank {
+            remoteTexts.firstOrNull { it != primaryTitle && !etaRegex.containsMatchIn(it) }.orEmpty()
+        }
+        val primarySub = listOf(subText, summaryText, infoText)
+            .firstOrNull { it.isNotBlank() }
+            ?: remoteTexts.firstOrNull { etaRegex.containsMatchIn(it) || clockRegex.containsMatchIn(it) }.orEmpty()
+
+        val distanceMatch = distanceRegex.find(primaryTitle)
+            ?: distanceRegex.find(primaryText)
+            ?: allSegments.firstNotNullOfOrNull { seg ->
+                if (seg == primarySub) null else distanceRegex.find(seg)
+            }
+            ?: distanceRegex.find(combined)
         val distanceText = distanceMatch?.value?.trim() ?: ""
         val distanceMeters = parseDistanceMeters(distanceMatch)
 
-        val etaMatch = etaRegex.find(subText) ?: etaRegex.find(text) ?: etaRegex.find(bigText)
+        val etaMatch = etaRegex.find(primarySub) ?: etaRegex.find(combined)
         val etaText = etaMatch?.value?.trim() ?: ""
 
-        // Extract remaining total distance from subText if present (e.g. "12 phút (4,2 km) · 14:20")
-        val remainingMatch = distanceRegex.find(subText)
-        val remainingDistance = remainingMatch?.value?.trim() ?: ""
+        val clockMatch = clockRegex.find(primarySub) ?: clockRegex.find(combined)
+        val etaClockText = clockMatch?.value?.trim() ?: ""
+
+        // Extract remaining total distance from subText/footer if present (e.g. "12 phút (4,2 km) · 14:20")
+        val remainingMatch = distanceRegex.find(primarySub)
+            ?: allSegments.lastOrNull { it != primaryTitle && etaRegex.containsMatchIn(it) }
+                ?.let { distanceRegex.find(it) }
+        val remainingDistance = remainingMatch?.value?.trim()
+            ?.takeIf { it != distanceText || primarySub.isNotBlank() }
+            .orEmpty()
+
+        val nextTurnHint = nextTurnRegex.find(combined)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val nextManeuver = if (nextTurnHint.isNotBlank()) {
+            detectManeuver(nextTurnHint).takeIf { it != ManeuverType.UNKNOWN }
+        } else {
+            null
+        }
+        val nextDistanceText = if (nextTurnHint.isNotBlank()) {
+            distanceRegex.find(nextTurnHint)?.value?.trim().orEmpty()
+        } else {
+            ""
+        }
 
         val instructionSource = when {
-            bigText.isNotBlank() -> bigText
-            text.isNotBlank() -> text
-            else -> title
+            primaryText.isNotBlank() && !primaryText.equals(distanceText, ignoreCase = true) -> primaryText
+            primaryTitle.isNotBlank() -> primaryTitle
+            else -> allSegments.firstOrNull().orEmpty()
         }
 
         val cleanInstruction = instructionSource
             .removePrefix(distanceText)
             .trim(' ', '-', '·', '•', ',')
-            .ifBlank { title }
+            .ifBlank { primaryTitle.ifBlank { instructionSource } }
 
-        val maneuver = detectManeuver(combined)
+        val maneuver = detectManeuver(
+            listOf(primaryTitle, primaryText, combined).filter { it.isNotBlank() }.joinToString(" • ")
+        )
         val roadName = extractRoadName(cleanInstruction)
 
         return NavigationStep(
@@ -71,6 +178,9 @@ object MapsNotificationParser {
             roadName = roadName,
             etaText = etaText,
             remainingDistance = remainingDistance,
+            etaClockText = etaClockText,
+            nextManeuver = nextManeuver,
+            nextDistanceText = nextDistanceText,
             timestampMs = System.currentTimeMillis(),
             isActive = true,
             isTestPayload = false
@@ -79,19 +189,20 @@ object MapsNotificationParser {
 
     private fun isLikelyNavigation(
         lower: String,
-        title: String,
-        text: String,
-        subText: String
+        combined: String,
+        isOngoingNav: Boolean
     ): Boolean {
         val navKeywords = listOf(
             "rẽ", "đi thẳng", "quay đầu", "vòng xuyến", "chếch", "lối ra", "đến",
-            "hướng", "tiếp tục", "phút", "km", " m", "turn", "left", "right",
-            "straight", "head", "continue", "roundabout", "exit", "u-turn",
-            "arrive", "destination", "min", "eta", "rerouting", "đang tìm lại"
+            "hướng", "tiếp tục", "phút", "km", " m", "mét", "điều hướng", "dẫn đường",
+            "turn", "left", "right", "straight", "head", "continue", "roundabout",
+            "exit", "u-turn", "arrive", "destination", "min", "eta", "rerouting",
+            "đang tìm lại", "navigating"
         )
         if (navKeywords.any { lower.contains(it) }) return true
-        if (distanceRegex.containsMatchIn(title) || distanceRegex.containsMatchIn(text)) return true
-        if (etaRegex.containsMatchIn(subText)) return true
+        if (distanceRegex.containsMatchIn(combined)) return true
+        if (etaRegex.containsMatchIn(combined)) return true
+        if (isOngoingNav && (clockRegex.containsMatchIn(combined) || combined.length >= 4)) return true
         return false
     }
 

@@ -1,54 +1,37 @@
 <template>
-  <div class="p" onclick="tap">
-    <stack class="p">
-      <div class="m1">
-        <div class="blk"></div>
-        <div class="vr"></div>
+  <stack class="p" onclick="tap">
+    <div class="m1">
+      <div class="blk"></div>
+      <div class="vr"></div>
+    </div>
+    <div class="m2">
+      <div class="hr"></div>
+    </div>
+    <div class="rt">
+      <div class="arm">
+        <div class="al" show="{{ isL }}"><text class="aa">{{ gl }}</text></div>
+        <div class="ac" show="{{ isS }}"><text class="aa">{{ gl }}</text></div>
+        <div class="ar" show="{{ isR }}"><text class="aa">{{ gl }}</text></div>
       </div>
-      <div class="m2">
-        <div class="hr"></div>
-      </div>
-
-      <div class="rt">
-        <div class="arm">
-          <div class="al" show="{{ isL }}">
-            <text class="aa">{{ ag }}</text>
-          </div>
-          <div class="ac" show="{{ isS }}">
-            <text class="aa">{{ ag }}</text>
-          </div>
-          <div class="ar" show="{{ isR }}">
-            <text class="aa">{{ ag }}</text>
-          </div>
-        </div>
-        <div class="pk">
-          <text class="pa">▲</text>
-        </div>
-        <div class="st"></div>
-      </div>
-
-      <div class="hud">
-        <div class="top">
-          <text class="clk">{{ ck }}</text>
-          <div class="sr">
-            <div class="sb" show="{{ shL }}">
-              <text class="sn">{{ lm }}</text>
-            </div>
-            <div class="bg">
-              <text class="bt">{{ bd }}</text>
-            </div>
-          </div>
-        </div>
-
-        <div class="bot">
-          <text class="dt">{{ gl }} {{ ds }}</text>
-          <text class="rd">{{ rd }}</text>
-          <text class="nt" show="{{ shN }}">Tiếp: {{ nt }}</text>
-          <text class="ft">{{ ft }}</text>
+      <div class="pk"><text class="pa">▲</text></div>
+      <div class="st"></div>
+    </div>
+    <div class="hud">
+      <div class="top">
+        <text class="clk">{{ ck }}</text>
+        <div class="sr">
+          <div class="sb" show="{{ shL }}"><text class="sn">{{ lm }}</text></div>
+          <div class="bg"><text class="bt">{{ bd }}</text></div>
         </div>
       </div>
-    </stack>
-  </div>
+      <div class="bot">
+        <text class="dt">{{ gl }} {{ ds }}</text>
+        <text class="rd">{{ rd }}</text>
+        <text class="nt" show="{{ shN }}">Tiếp: {{ nt }}</text>
+        <text class="ft">{{ ft }}</text>
+      </div>
+    </div>
+  </stack>
 </template>
 
 <script>
@@ -56,8 +39,8 @@ import ic from '@system.interconnect'
 import vb from '@system.vibrator'
 
 var D = [
-  ['LEFT', '20 m', 'Đường Nguyễn Trung Trực', '→ 80 m', 'Chờ ĐT • Chạm thử'],
-  ['RIGHT', '120 m', 'Đường Lê Lợi', '← 80 m', '2,4 km • 8 phút']
+  ['LEFT', '20 m', 'Nguyễn Trung Trực', '→ 80 m', 'Chờ ĐT • Chạm thử'],
+  ['RIGHT', '120 m', 'Lê Lợi', '← 80 m', '2,4 km • 8 phút']
 ]
 
 var M = {
@@ -75,58 +58,39 @@ var M = {
 
 export default {
   private: {
-    cn: null,
-    tm: null,
-    pt: null,
-    ok: false,
-    lv: false,
-    di: 0,
-    ck: '00:00',
-    lm: '50',
-    shL: true,
-    bd: 'CHỜ',
-    isL: true,
-    isR: false,
-    isS: false,
-    ag: '←',
-    gl: '←',
-    ds: '20 m',
-    rd: 'Chờ chỉ đường từ ĐT',
-    nt: '',
-    shN: false,
-    ft: 'Mở bản đồ ĐT • Chạm thử'
+    cn: null, tm: null, pt: null, ok: false, lv: false, di: 0,
+    ck: '00:00', lm: '50', shL: true, bd: 'CHỜ',
+    isL: true, isR: false, isS: false, gl: '←',
+    ds: '20 m', rd: 'Chờ chỉ đường từ ĐT', nt: '', shN: false, ft: 'Mở bản đồ • Chạm thử'
   },
 
   onInit: function () {
     var s = this
     s.upd()
-    try { s.tm = setInterval(function () { s.upd() }, 15000) } catch (e) {}
     s.net()
-    try { s.pt = setInterval(function () { if (!s.lv) s.hi() }, 5000) } catch (e) {}
+    try {
+      s.tm = setInterval(function () { s.upd() }, 15000)
+      s.pt = setInterval(function () { if (!s.lv) s.hi() }, 5000)
+    } catch (e) {}
   },
 
   onDestroy: function () {
-    try { if (this.tm) clearInterval(this.tm); if (this.pt) clearInterval(this.pt) } catch (e) {}
+    try { clearInterval(this.tm); clearInterval(this.pt) } catch (e) {}
   },
 
   upd: function () {
     try {
-      var n = new Date()
-      var h = n.getHours()
-      var m = n.getMinutes()
+      var n = new Date(), h = n.getHours(), m = n.getMinutes()
       this.ck = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m
     } catch (e) {}
   },
 
-  setDir: function (m, g) {
+  dir: function (m, g) {
     var k = (m || '').toUpperCase()
     var v = M[k] || (k.indexOf('LEFT') >= 0 ? 'L←' : (k.indexOf('RIGHT') >= 0 ? 'R→' : 'S↑'))
     var c = v.charAt(0)
-    this.isL = c === 'L'
-    this.isR = c === 'R'
-    this.isS = c === 'S'
-    this.ag = g || v.charAt(1)
-    this.gl = this.ag
+    this.isL = c === 'L'; this.isR = c === 'R'; this.isS = c === 'S'
+    this.gl = g || v.charAt(1)
   },
 
   net: function () {
@@ -173,15 +137,11 @@ export default {
     try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.4.5' } }) } catch (e) {}
   },
 
-  pl: function () {
-    try { if (vb && vb.vibrate) vb.vibrate({ mode: 'short' }) } catch (e) {}
-  },
-
   vib: function (c) {
-    var s = this
-    s.pl()
-    if (c >= 2) setTimeout(function () { s.pl() }, 260)
-    if (c >= 3) setTimeout(function () { s.pl() }, 520)
+    var f = function () { try { if (vb && vb.vibrate) vb.vibrate({ mode: 'short' }) } catch (e) {} }
+    f()
+    if (c >= 2) setTimeout(f, 260)
+    if (c >= 3) setTimeout(f, 520)
   },
 
   tap: function () {
@@ -191,37 +151,29 @@ export default {
     if (!this.lv) {
       this.di = (this.di + 1) % D.length
       var x = D[this.di]
-      this.setDir(x[0], '')
+      this.dir(x[0], '')
       this.ds = x[1]; this.rd = x[2]; this.nt = x[3]; this.shN = true; this.ft = x[4]
-      this.shL = true; this.lm = '50'
-      this.vib(1)
+      this.shL = true; this.lm = '50'; this.vib(1)
     }
   },
 
   rx: function (raw) {
     try {
       var p = typeof raw === 'string' ? JSON.parse(raw) : raw
-      if (p && p.data && !p.m && !p.maneuver && !p.type) {
-        p = typeof p.data === 'string' ? JSON.parse(p.data) : p.data
-      }
+      if (p && p.data && !p.m && !p.type) p = typeof p.data === 'string' ? JSON.parse(p.data) : p.data
       if (!p) return
       if (p.type === 'nav_stop') {
         this.lv = false; this.bd = this.ok ? 'SẴN' : 'CHỜ'
-        this.shN = false; this.ds = '--'
-        this.rd = 'Đã kết thúc'; this.ft = 'Chờ tuyến mới'
-        this.vib(1)
-        return
+        this.shN = false; this.ds = '--'; this.rd = 'Đã kết thúc'; this.ft = 'Chờ tuyến mới'
+        this.vib(1); return
       }
       if (p.type && p.type !== 'nav_frame') return
       var mv = p.m || p.maneuver || ''
       if (p.clk) this.ck = '' + p.clk
-      if (mv || p.glyph) this.setDir(mv, p.glyph || '')
+      if (mv || p.glyph) this.dir(mv, p.glyph || '')
       if (p.d) this.ds = '' + p.d
       if (p.r) this.rd = '' + p.r
-      if (typeof p.lim === 'number') {
-        this.shL = p.lim > 0
-        if (p.lim > 0) this.lm = '' + p.lim
-      }
+      if (typeof p.lim === 'number') { this.shL = p.lim > 0; if (p.lim > 0) this.lm = '' + p.lim }
       this.shN = !!p.nm
       if (p.nm) this.nt = p.nm + (p.nd ? (' ' + p.nd) : '')
       var pts = [p.rem, p.eta, p.arr].filter(Boolean)
@@ -243,24 +195,24 @@ export default {
 .hr { width: 212px; height: 24px; background-color: #4b505b; }
 .rt { width: 212px; height: 520px; flex-direction: column; align-items: center; padding-top: 194px; }
 .arm { width: 212px; height: 36px; flex-direction: row; align-items: center; justify-content: center; }
-.al { width: 120px; height: 32px; margin-right: 92px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 8px; align-items: center; justify-content: center; }
-.ar { width: 120px; height: 32px; margin-left: 92px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 8px; align-items: center; justify-content: center; }
-.ac { width: 42px; height: 36px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; border-radius: 10px; align-items: center; justify-content: center; }
-.aa { color: #ffffff; font-size: 22px; font-weight: bold; }
-.pk { width: 50px; height: 50px; border-radius: 25px; background-color: #ffffff; border-width: 3px; border-color: #cbd5e1; align-items: center; justify-content: center; margin-top: 2px; }
+.al { width: 120px; height: 32px; margin-right: 92px; background-color: #2563eb; border: 3px solid #fff; border-radius: 8px; align-items: center; justify-content: center; }
+.ar { width: 120px; height: 32px; margin-left: 92px; background-color: #2563eb; border: 3px solid #fff; border-radius: 8px; align-items: center; justify-content: center; }
+.ac { width: 42px; height: 36px; background-color: #2563eb; border: 3px solid #fff; border-radius: 10px; align-items: center; justify-content: center; }
+.aa { color: #fff; font-size: 22px; font-weight: bold; }
+.pk { width: 50px; height: 50px; border-radius: 25px; background-color: #fff; border: 3px solid #cbd5e1; align-items: center; justify-content: center; margin-top: 2px; }
 .pa { color: #2563eb; font-size: 22px; font-weight: bold; }
-.st { width: 24px; height: 56px; border-radius: 12px; background-color: #2563eb; border-width: 3px; border-color: #ffffff; }
+.st { width: 24px; height: 56px; border-radius: 12px; background-color: #2563eb; border: 3px solid #fff; }
 .hud { width: 212px; height: 520px; flex-direction: column; align-items: center; justify-content: space-between; padding-top: 22px; }
 .top { width: 212px; flex-direction: column; align-items: center; }
-.clk { color: #ffffff; font-size: 28px; font-weight: bold; text-align: center; }
-.sr { width: 212px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 18px; padding-right: 18px; margin-top: 12px; }
-.sb { width: 54px; height: 54px; border-radius: 27px; background-color: #ffffff; border-width: 6px; border-color: #dc2626; align-items: center; justify-content: center; }
-.sn { color: #111827; font-size: 20px; font-weight: bold; text-align: center; }
-.bg { padding-left: 10px; padding-right: 10px; height: 24px; border-radius: 12px; background-color: #16a34a; align-items: center; justify-content: center; }
-.bt { color: #ffffff; font-size: 11px; font-weight: bold; }
-.bot { width: 212px; flex-direction: column; align-items: center; background-color: #0b0d11; padding-left: 8px; padding-right: 8px; padding-top: 10px; padding-bottom: 18px; }
-.dt { color: #ffffff; font-size: 28px; font-weight: bold; text-align: center; }
+.clk { color: #fff; font-size: 28px; font-weight: bold; }
+.sr { width: 212px; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 18px; margin-top: 12px; }
+.sb { width: 54px; height: 54px; border-radius: 27px; background-color: #fff; border: 6px solid #dc2626; align-items: center; justify-content: center; }
+.sn { color: #111827; font-size: 20px; font-weight: bold; }
+.bg { padding: 0 10px; height: 24px; border-radius: 12px; background-color: #16a34a; align-items: center; justify-content: center; }
+.bt { color: #fff; font-size: 11px; font-weight: bold; }
+.bot { width: 212px; flex-direction: column; align-items: center; background-color: #0b0d11; padding: 10px 8px 18px 8px; }
+.dt { color: #fff; font-size: 28px; font-weight: bold; }
 .rd { width: 196px; color: #f3f4f6; font-size: 17px; text-align: center; lines: 2; text-overflow: ellipsis; margin-top: 4px; }
-.nt { color: #93c5fd; font-size: 13px; font-weight: bold; text-align: center; margin-top: 4px; }
+.nt { color: #93c5fd; font-size: 13px; font-weight: bold; margin-top: 4px; }
 .ft { width: 196px; color: #4ade80; font-size: 12px; text-align: center; lines: 1; text-overflow: ellipsis; margin-top: 4px; }
 </style>

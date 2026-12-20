@@ -77,12 +77,13 @@ jobs:
       - name: Set up Node.js for Xiaomi Vela (.rpk) build
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
 
       - name: Compile & Sign Xiaomi Vela QuickApp (.rpk) with aiot-toolkit
         run: |
           mkdir -p app/src/main/assets
           mkdir -p vela-bandnav-app/sign/release vela-bandnav-app/sign/debug
+          rm -rf vela-bandnav-app/dist vela-bandnav-app/build
           # Export the exact same RSA key & X.509 certificate from debug.keystore
           # so the Android APK and Vela QuickApp (.rpk) share the identical SHA-256 fingerprint
           rm -f /tmp/vela_keystore.p12
@@ -111,8 +112,8 @@ jobs:
           cp -f vela-bandnav-app/sign/release/certificate.pem vela-bandnav-app/sign/debug/certificate.pem
 
           COMPILED_RPK=""
-          if (cd vela-bandnav-app && npm install --no-audit --no-fund && (npx aiot release || npx aiot build)); then
-            COMPILED_RPK=$(find vela-bandnav-app/dist vela-bandnav-app/build -maxdepth 3 -name "*.rpk" -type f 2>/dev/null | head -n 1 || true)
+          if (cd vela-bandnav-app && npm install --no-audit --no-fund && npx aiot release); then
+            COMPILED_RPK=$(find vela-bandnav-app/dist -maxdepth 3 -name "*.rpk" -type f 2>/dev/null | head -n 1 || true)
           fi
 
           if [ -n "$COMPILED_RPK" ] && [ -s "$COMPILED_RPK" ]; then

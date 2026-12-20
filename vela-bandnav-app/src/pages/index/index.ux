@@ -1,37 +1,37 @@
 <template>
-  <stack class="p" onclick="tap">
-    <div class="m1">
-      <div class="blk"></div>
-      <div class="vr"></div>
+  <div class="p" onclick="tap">
+    <div class="hd">
+      <text class="ck">{{ ck }}</text>
     </div>
-    <div class="m2">
-      <div class="hr"></div>
+
+    <div class="gm">
+      <text class="ar">{{ gl }}</text>
+      <text class="ds">{{ ds }}</text>
+      <text class="rd">{{ rd }}</text>
     </div>
-    <div class="rt">
-      <div class="arm">
-        <div class="al" show="{{ isL }}"><text class="aa">{{ gl }}</text></div>
-        <div class="ac" show="{{ isS }}"><text class="aa">{{ gl }}</text></div>
-        <div class="ar" show="{{ isR }}"><text class="aa">{{ gl }}</text></div>
+
+    <div class="th" show="{{ shN }}">
+      <text class="tt">Sau đó {{ nt }}</text>
+    </div>
+
+    <div class="mid">
+      <div class="ml">
+        <div class="sb" show="{{ shL }}"><text class="sn">{{ lm }}</text></div>
       </div>
-      <div class="pk"><text class="pa">▲</text></div>
-      <div class="st"></div>
-    </div>
-    <div class="hud">
-      <div class="top">
-        <text class="clk">{{ ck }}</text>
-        <div class="sr">
-          <div class="sb" show="{{ shL }}"><text class="sn">{{ lm }}</text></div>
-          <div class="bg"><text class="bt">{{ bd }}</text></div>
-        </div>
+      <div class="mc">
+        <div class="ln"></div>
+        <div class="pk"><text class="pa">▲</text></div>
       </div>
-      <div class="bot">
-        <text class="dt">{{ gl }} {{ ds }}</text>
-        <text class="rd">{{ rd }}</text>
-        <text class="nt" show="{{ shN }}">Tiếp: {{ nt }}</text>
-        <text class="ft">{{ ft }}</text>
+      <div class="mr">
+        <div class="bg"><text class="bt">{{ bd }}</text></div>
       </div>
     </div>
-  </stack>
+
+    <div class="eb">
+      <text class="et">{{ et }}</text>
+      <text class="ft">{{ ft }}</text>
+    </div>
+  </div>
 </template>
 
 <script>
@@ -39,16 +39,16 @@ import ic from '@system.interconnect'
 import vb from '@system.vibrator'
 
 var D = [
-  ['LEFT', '20 m', 'Nguyễn Trung Trực', '→ 80 m', 'Chờ ĐT • Chạm thử'],
-  ['RIGHT', '120 m', 'Lê Lợi', '← 80 m', '2,4 km • 8p']
+  ['←', '20 m', 'Nguyễn Trung Trực', '→ 80 m', '5 phút', '1,2 km • Chạm thử'],
+  ['→', '120 m', 'Đường Lê Lợi', '← 80 m', '8 phút', '2,4 km • Chạm thử']
 ]
 
 export default {
   private: {
-    cn: null, tm: null, pt: null, ok: false, lv: false, di: 0,
+    cn: null, tm: null, pt: null, ok: false, lv: false, di: 0, ec: '',
     ck: '00:00', lm: '50', shL: true, bd: 'CHỜ',
-    isL: true, isR: false, isS: false, gl: '←',
-    ds: '20 m', rd: 'Chờ chỉ đường từ ĐT', nt: '', shN: false, ft: 'Mở bản đồ • Chạm thử'
+    gl: '↑', ds: '--', rd: 'Mở Google Maps trên ĐT',
+    nt: '', shN: false, et: 'Chờ chỉ đường', ft: 'Tắt Mi Fitness • Chạm thử'
   },
 
   onInit: function () {
@@ -73,11 +73,9 @@ export default {
   },
 
   dir: function (m, g) {
+    if (g) { this.gl = '' + g; return }
     var k = (m || '').toUpperCase()
-    var l = k.indexOf('LEFT') >= 0 || k === 'U_TURN'
-    var r = !l && k.indexOf('RIGHT') >= 0
-    this.isL = l; this.isR = r; this.isS = !l && !r
-    this.gl = g || (l ? '←' : (r ? '→' : '↑'))
+    this.gl = k.indexOf('LEFT') >= 0 ? '←' : (k.indexOf('RIGHT') >= 0 ? '→' : (k === 'U_TURN' ? '↺' : (k === 'ROUNDABOUT' ? '⟳' : (k === 'ARRIVED' ? '⚑' : '↑'))))
   },
 
   net: function () {
@@ -95,7 +93,7 @@ export default {
           }
         })
       }
-      s.cn.onopen = function () { s.ok = true; if (!s.lv) s.bd = 'SẴN'; s.hi() }
+      s.cn.onopen = function () { s.ok = true; s.ec = ''; if (!s.lv) s.bd = 'SẴN'; s.hi() }
       s.cn.onclose = function () { s.ok = false; if (!s.lv) s.bd = 'CHỜ' }
       s.cn.onerror = function () { s.ok = false }
       s.cn.onmessage = function (ev) { s.ok = true; if (ev) s.rx(ev.data !== undefined ? ev.data : ev) }
@@ -111,17 +109,17 @@ export default {
         s.cn.diagnosis({
           success: function (r) {
             var st = r ? r.status : -1
-            if (st === 0) { s.ok = true; if (!s.lv) s.bd = 'SẴN'; s.hi() }
-            else if (!s.lv && st > 0) s.bd = 'E' + st
+            if (st === 0) { s.ok = true; s.ec = ''; if (!s.lv) s.bd = 'SẴN'; s.hi() }
+            else if (st > 0) s.ec = 'E' + st
           },
-          fail: function (d, c) { if (!s.lv && c) s.bd = 'E' + c }
+          fail: function (d, c) { if (c) s.ec = 'E' + c }
         })
       }
     } catch (e) {}
   },
 
   hi: function () {
-    try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.4.5' } }) } catch (e) {}
+    try { if (this.cn && this.cn.send) this.cn.send({ data: { type: 'hello', v: '1.5.0' } }) } catch (e) {}
   },
 
   vib: function (c) {
@@ -138,8 +136,9 @@ export default {
     if (!this.lv) {
       this.di = (this.di + 1) % D.length
       var x = D[this.di]
-      this.dir(x[0], '')
-      this.ds = x[1]; this.rd = x[2]; this.nt = x[3]; this.shN = true; this.ft = x[4]
+      this.gl = x[0]; this.ds = x[1]; this.rd = x[2]
+      this.nt = x[3]; this.shN = true
+      this.et = x[4]; this.ft = this.ec ? (x[5] + ' (' + this.ec + ')') : x[5]
       this.shL = true; this.lm = '50'; this.vib(1)
     }
   },
@@ -151,7 +150,8 @@ export default {
       if (!p) return
       if (p.type === 'nav_stop') {
         this.lv = false; this.bd = this.ok ? 'SẴN' : 'CHỜ'
-        this.shN = false; this.ds = '--'; this.rd = 'Đã kết thúc'; this.ft = 'Chờ tuyến mới'
+        this.shN = false; this.gl = '⚑'; this.ds = '--'
+        this.rd = 'Đã kết thúc'; this.et = 'Chờ tuyến mới'; this.ft = 'Mở Google Maps'
         this.vib(1); return
       }
       if (p.type && p.type !== 'nav_frame') return
@@ -163,8 +163,9 @@ export default {
       if (typeof p.lim === 'number') { this.shL = p.lim > 0; if (p.lim > 0) this.lm = '' + p.lim }
       this.shN = !!p.nm
       if (p.nm) this.nt = p.nm + (p.nd ? (' ' + p.nd) : '')
-      var pts = [p.rem, p.eta, p.arr].filter(Boolean)
-      this.ft = pts.length ? pts.join(' • ') : 'Đang dẫn đường'
+      this.et = p.eta ? ('' + p.eta) : 'Đang dẫn đường'
+      var sub = [p.rem, p.arr].filter(Boolean)
+      this.ft = sub.length ? sub.join(' • ') : 'Google Maps'
       this.lv = true; this.bd = 'LIVE'
       var vc = typeof p.vc === 'number' ? p.vc : (p.vib ? 1 : 0)
       if (vc > 0) this.vib(vc)
@@ -174,32 +175,27 @@ export default {
 </script>
 
 <style>
-.p { width: 212px; height: 520px; background-color: #1d2025; }
-.m1 { width: 212px; height: 520px; flex-direction: row; padding-top: 108px; }
-.blk { width: 76px; height: 92px; margin-left: 10px; border-radius: 10px; background-color: #262a33; }
-.vr { width: 24px; height: 250px; margin-left: 8px; margin-top: 32px; background-color: #4b505b; }
-.m2 { width: 212px; height: 520px; flex-direction: column; padding-top: 206px; }
-.hr { width: 212px; height: 24px; background-color: #4b505b; }
-.rt { width: 212px; height: 520px; flex-direction: column; align-items: center; padding-top: 194px; }
-.arm { width: 212px; height: 36px; flex-direction: row; align-items: center; justify-content: center; }
-.al { width: 120px; height: 32px; margin-right: 92px; background-color: #2563eb; border-width: 3px; border-color: #fff; border-radius: 8px; align-items: center; justify-content: center; }
-.ar { width: 120px; height: 32px; margin-left: 92px; background-color: #2563eb; border-width: 3px; border-color: #fff; border-radius: 8px; align-items: center; justify-content: center; }
-.ac { width: 42px; height: 36px; background-color: #2563eb; border-width: 3px; border-color: #fff; border-radius: 10px; align-items: center; justify-content: center; }
-.aa { color: #fff; font-size: 22px; font-weight: bold; }
-.pk { width: 50px; height: 50px; border-radius: 25px; background-color: #fff; border-width: 3px; border-color: #cbd5e1; align-items: center; justify-content: center; margin-top: 2px; }
-.pa { color: #2563eb; font-size: 22px; font-weight: bold; }
-.st { width: 24px; height: 56px; border-radius: 12px; background-color: #2563eb; border-width: 3px; border-color: #fff; }
-.hud { width: 212px; height: 520px; flex-direction: column; align-items: center; justify-content: space-between; padding-top: 22px; }
-.top { width: 212px; flex-direction: column; align-items: center; }
-.clk { color: #fff; font-size: 28px; font-weight: bold; }
-.sr { width: 212px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 18px; padding-right: 18px; margin-top: 12px; }
-.sb { width: 54px; height: 54px; border-radius: 27px; background-color: #fff; border-width: 6px; border-color: #dc2626; align-items: center; justify-content: center; }
-.sn { color: #111827; font-size: 20px; font-weight: bold; }
-.bg { padding-left: 10px; padding-right: 10px; height: 24px; border-radius: 12px; background-color: #16a34a; align-items: center; justify-content: center; }
+.p { width: 212px; height: 520px; background-color: #000; flex-direction: column; align-items: center; padding-top: 18px; }
+.hd { width: 196px; height: 28px; align-items: center; justify-content: center; }
+.ck { color: #e5e7eb; font-size: 22px; font-weight: bold; }
+.gm { width: 196px; margin-top: 6px; padding-top: 10px; padding-bottom: 12px; padding-left: 10px; padding-right: 10px; border-radius: 18px; background-color: #0f5338; flex-direction: column; align-items: center; }
+.ar { color: #fff; font-size: 52px; font-weight: bold; }
+.ds { color: #fff; font-size: 32px; font-weight: bold; margin-top: 2px; }
+.rd { width: 176px; color: #ecfdf5; font-size: 16px; font-weight: bold; text-align: center; lines: 2; text-overflow: ellipsis; margin-top: 4px; }
+.th { width: 180px; height: 28px; margin-top: 4px; border-radius: 10px; background-color: #093b27; align-items: center; justify-content: center; }
+.tt { color: #d1fae5; font-size: 13px; font-weight: bold; }
+.mid { width: 196px; height: 98px; margin-top: 8px; border-radius: 16px; background-color: #161b22; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 10px; padding-right: 10px; }
+.ml { width: 52px; align-items: center; justify-content: center; }
+.sb { width: 48px; height: 48px; border-radius: 24px; background-color: #fff; border-width: 5px; border-color: #dc2626; align-items: center; justify-content: center; }
+.sn { color: #111827; font-size: 18px; font-weight: bold; }
+.mc { width: 64px; height: 98px; flex-direction: column; align-items: center; justify-content: center; }
+.ln { width: 12px; height: 30px; border-radius: 6px; background-color: #4285f4; border-width: 2px; border-color: #93c5fd; }
+.pk { width: 42px; height: 42px; border-radius: 21px; background-color: #fff; border-width: 3px; border-color: #4285f4; align-items: center; justify-content: center; margin-top: 4px; }
+.pa { color: #1a73e8; font-size: 19px; font-weight: bold; }
+.mr { width: 52px; align-items: center; justify-content: center; }
+.bg { padding-left: 8px; padding-right: 8px; height: 24px; border-radius: 12px; background-color: #16a34a; align-items: center; justify-content: center; }
 .bt { color: #fff; font-size: 11px; font-weight: bold; }
-.bot { width: 212px; flex-direction: column; align-items: center; background-color: #0b0d11; padding-left: 8px; padding-right: 8px; padding-top: 10px; padding-bottom: 18px; }
-.dt { color: #fff; font-size: 28px; font-weight: bold; }
-.rd { width: 196px; color: #f3f4f6; font-size: 17px; text-align: center; lines: 2; text-overflow: ellipsis; margin-top: 4px; }
-.nt { color: #93c5fd; font-size: 13px; font-weight: bold; margin-top: 4px; }
-.ft { width: 196px; color: #4ade80; font-size: 12px; text-align: center; lines: 1; text-overflow: ellipsis; margin-top: 4px; }
+.eb { width: 196px; margin-top: 8px; padding-top: 10px; padding-bottom: 12px; padding-left: 10px; padding-right: 10px; border-radius: 18px; background-color: #1c2128; flex-direction: column; align-items: center; }
+.et { color: #34a853; font-size: 22px; font-weight: bold; }
+.ft { width: 176px; color: #9aa0a6; font-size: 13px; text-align: center; lines: 1; text-overflow: ellipsis; margin-top: 3px; }
 </style>

@@ -35,7 +35,7 @@ data class BundledRpkInfo(
     val fileName: String,
     val sizeBytes: Int,
     val available: Boolean,
-    val versionName: String = "1.4.5",
+    val versionName: String = "1.5.0",
     val versionCode: Int? = null,
     val packageId: String = "com.aistudio.bandnav.mxbvkp"
 ) {
@@ -428,6 +428,16 @@ class VelaQuickAppInstaller(
                         apps = latestApps,
                         statusMessage = "Đã cập nhật ${latestApps.size} ứng dụng trên đồng hồ"
                     )
+                }
+                // Automatically open persistent live SPP channel so BandNav 11 on the watch links immediately
+                delay(1_200L)
+                yieldBleIfNeededForLiveNav()
+                val linked = sppTransport.ensureLiveNavSessionOpen(
+                    macAddress = resolvedMac,
+                    authKeyHex = cleanedKey
+                )
+                if (!linked) {
+                    restoreBleIfPausedForLiveNav()
                 }
             }
             is MiBandSppTransport.SppUploadResult.Failed -> {

@@ -75,153 +75,186 @@ object BandMapFrameRenderer {
         }
         val clockText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 
-        // 1. Background map surface
-        canvas.drawColor(if (isDarkMap) Color.parseColor("#1D2025") else Color.parseColor("#F3F1EC"))
+        val etaText = if (step.isActive && step.etaText.isNotBlank()) step.etaText else "8 phút"
+        val subMeta = listOf(
+            if (step.isActive && step.remainingDistance.isNotBlank()) step.remainingDistance else "2,4 km",
+            if (step.isActive && step.etaClockText.isNotBlank()) step.etaClockText else clockText
+        ).filter { it.isNotBlank() }.joinToString(" • ")
 
-        // 2. Map geometry scaled by zoom
-        canvas.save()
-        val zoom = config.mapQualityZoom.zoomScale
-        canvas.scale(zoom, zoom, w * 0.5f, h * 0.45f)
+        // 1. AMOLED pure black / clean light background
+        canvas.drawColor(if (isDarkMap) Color.BLACK else Color.parseColor("#F3F4F6"))
 
-        val blockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isDarkMap) Color.parseColor("#262A32") else Color.parseColor("#EAE7E0")
-            style = Paint.Style.FILL
-        }
-        canvas.drawRoundRect(RectF(w * 0.06f, h * 0.14f, w * 0.42f, h * 0.34f), 8f, 8f, blockPaint)
-        canvas.drawRoundRect(RectF(w * 0.06f, h * 0.52f, w * 0.38f, h * 0.68f), 8f, 8f, blockPaint)
-
-        // Roads
-        val minorRoadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isDarkMap) Color.parseColor("#4B515C") else Color.WHITE
-            strokeWidth = w * 0.045f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            style = Paint.Style.STROKE
-        }
-        val mainRoadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isDarkMap) Color.parseColor("#5A616E") else Color.WHITE
-            strokeWidth = w * 0.09f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            style = Paint.Style.STROKE
-        }
-
-        // Triangle / crossroad silhouette matching the Mi Band 11 wrist photo
-        val sideRoadPath = Path().apply {
-            moveTo(w * 0.50f, h * 0.46f)
-            lineTo(w * 0.88f, h * 0.32f)
-            lineTo(w * 0.90f, h * 0.72f)
-        }
-        canvas.drawPath(sideRoadPath, minorRoadPaint)
-        canvas.drawLine(-w * 0.05f, h * 0.44f, w * 1.05f, h * 0.44f, mainRoadPaint)
-        canvas.drawLine(w * 0.52f, h * 0.25f, w * 0.52f, h * 0.85f, mainRoadPaint)
-
-        // Active Google Maps Blue Route
-        val routePath = Path().apply {
-            moveTo(w * 0.52f, h * 0.66f)
-            lineTo(w * 0.52f, h * 0.44f)
-            when (maneuver) {
-                ManeuverType.RIGHT, ManeuverType.SLIGHT_RIGHT, ManeuverType.SHARP_RIGHT ->
-                    lineTo(w * 1.05f, h * 0.44f)
-                ManeuverType.STRAIGHT, ManeuverType.ARRIVED ->
-                    lineTo(w * 0.52f, h * 0.14f)
-                else ->
-                    lineTo(-w * 0.05f, h * 0.44f)
-            }
-        }
-        val routeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            strokeWidth = w * 0.105f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            style = Paint.Style.STROKE
-        }
-        val routeBluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2563EB")
-            strokeWidth = w * 0.078f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            style = Paint.Style.STROKE
-        }
-        canvas.drawPath(routePath, routeBorderPaint)
-        canvas.drawPath(routePath, routeBluePaint)
-
-        // GPS Blue Arrow Puck
-        val puckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawCircle(w * 0.52f, h * 0.56f, w * 0.105f, puckPaint)
-        val arrowPuck = Path().apply {
-            moveTo(w * 0.52f, h * 0.52f)
-            lineTo(w * 0.47f, h * 0.59f)
-            lineTo(w * 0.52f, h * 0.575f)
-            lineTo(w * 0.57f, h * 0.59f)
-            close()
-        }
-        canvas.drawPath(arrowPuck, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2563EB") })
-
-        canvas.restore()
-
-        // 3. Bottom pure-black AMOLED fade vignette for text legibility
-        val vignettePaint = Paint().apply {
-            shader = LinearGradient(
-                0f, h * 0.60f, 0f, h.toFloat(),
-                Color.TRANSPARENT, Color.parseColor("#F5000000"),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, h * 0.60f, w.toFloat(), h.toFloat(), vignettePaint)
-
-        // 4. Top Clock
+        // 2. Top status bar clock
         if (config.headerInfo != HeaderInfoOption.HIDDEN) {
             val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isDarkMap) Color.WHITE else Color.parseColor("#111827")
-                textSize = w * 0.115f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-            }
-            canvas.drawText(clockText, w * 0.5f, h * 0.10f, clockPaint)
-        }
-
-        // 5. Red-ring Speed Limit Badge (50)
-        if (config.speedDisplay != SpeedDisplayOption.OFF) {
-            val cx = w * 0.22f
-            val cy = h * 0.21f
-            val radius = w * 0.125f
-            canvas.drawCircle(cx, cy, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-            canvas.drawCircle(
-                cx, cy, radius - 2f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#DC2626")
-                    style = Paint.Style.STROKE
-                    strokeWidth = w * 0.028f
-                }
-            )
-            val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#111827")
+                color = if (isDarkMap) Color.parseColor("#E5E7EB") else Color.parseColor("#111827")
                 textSize = w * 0.105f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("50", cx, cy + (limitPaint.textSize * 0.36f), limitPaint)
+            canvas.drawText(clockText, w * 0.5f, h * 0.082f, clockPaint)
         }
 
-        // 6. Bottom Maneuver Distance & Street Name
+        // 3. Google Maps Forest-Green Turn Card (#0F5338)
+        val cardLeft = w * 0.04f
+        val cardRight = w * 0.96f
+        val gmTop = h * 0.11f
+        val gmBottom = h * 0.445f
+        canvas.drawRoundRect(
+            RectF(cardLeft, gmTop, cardRight, gmBottom),
+            w * 0.085f,
+            w * 0.085f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F5338") }
+        )
+
         val fontScale = config.fontScale.scaleFactor
-        val distPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = w * 0.165f * fontScale
+            textSize = w * 0.245f * fontScale
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("${maneuver.arrowGlyph} $distanceText", w * 0.5f, h * 0.78f, distPaint)
+        canvas.drawText(maneuver.arrowGlyph, w * 0.5f, gmTop + (gmBottom - gmTop) * 0.40f, arrowPaint)
+
+        val distPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = w * 0.155f * fontScale
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(distanceText, w * 0.5f, gmTop + (gmBottom - gmTop) * 0.68f, distPaint)
 
         val roadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E5E7EB")
-            textSize = w * 0.088f * fontScale
+            color = Color.parseColor("#ECFDF5")
+            textSize = w * 0.082f * fontScale
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val clippedStreet = if (streetText.length > 20) streetText.take(19) + "…" else streetText
+        canvas.drawText(clippedStreet, w * 0.5f, gmTop + (gmBottom - gmTop) * 0.87f, roadPaint)
+
+        // 4. Google Maps Darker-Green "Sau đó" (Then) Sub-Banner (#093B27)
+        val thenTop = gmBottom + h * 0.01f
+        val thenBottom = thenTop + h * 0.056f
+        canvas.drawRoundRect(
+            RectF(w * 0.08f, thenTop, w * 0.92f, thenBottom),
+            w * 0.05f,
+            w * 0.05f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#093B27") }
+        )
+        val nextGlyph = step.nextManeuver?.arrowGlyph ?: "←"
+        val nextDist = step.nextDistanceText.ifBlank { "80 m" }
+        val thenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D1FAE5")
+            textSize = w * 0.065f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("Sau đó $nextGlyph $nextDist", w * 0.5f, thenTop + (thenBottom - thenTop) * 0.68f, thenPaint)
+
+        // 5. Middle Google Maps Dark Corridor (Speed Limit + Blue Route Puck + Status Pill)
+        val midTop = thenBottom + h * 0.016f
+        val midBottom = midTop + h * 0.19f
+        canvas.drawRoundRect(
+            RectF(cardLeft, midTop, cardRight, midBottom),
+            w * 0.075f,
+            w * 0.075f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDarkMap) Color.parseColor("#161B22") else Color.WHITE
+            }
+        )
+        val midCy = (midTop + midBottom) * 0.5f
+        if (config.speedDisplay != SpeedDisplayOption.OFF) {
+            val sx = w * 0.21f
+            val sr = w * 0.11f
+            canvas.drawCircle(sx, midCy, sr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+            canvas.drawCircle(
+                sx, midCy, sr - 2f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#DC2626")
+                    style = Paint.Style.STROKE
+                    strokeWidth = w * 0.025f
+                }
+            )
+            val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#111827")
+                textSize = w * 0.09f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val limLabel = step.speedLimitKmh.coerceIn(20, 120).toString()
+            canvas.drawText(limLabel, sx, midCy + limitPaint.textSize * 0.35f, limitPaint)
+        }
+
+        // Center blue route stem + Google Maps navigation chevron puck
+        canvas.drawRoundRect(
+            RectF(w * 0.47f, midTop + h * 0.022f, w * 0.53f, midCy - w * 0.02f),
+            6f, 6f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#4285F4") }
+        )
+        val puckCy = midBottom - h * 0.062f
+        canvas.drawCircle(w * 0.5f, puckCy, w * 0.095f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        canvas.drawCircle(
+            w * 0.5f, puckCy, w * 0.095f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#4285F4")
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+            }
+        )
+        val arrowPuck = Path().apply {
+            moveTo(w * 0.50f, puckCy - w * 0.048f)
+            lineTo(w * 0.455f, puckCy + w * 0.036f)
+            lineTo(w * 0.50f, puckCy + w * 0.018f)
+            lineTo(w * 0.545f, puckCy + w * 0.036f)
+            close()
+        }
+        canvas.drawPath(arrowPuck, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A73E8") })
+
+        // Right status pill ("LIVE")
+        canvas.drawRoundRect(
+            RectF(w * 0.69f, midCy - h * 0.024f, w * 0.91f, midCy + h * 0.024f),
+            12f, 12f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#16A34A") }
+        )
+        canvas.drawText(
+            if (step.isActive) "LIVE" else "SẴN",
+            w * 0.80f,
+            midCy + w * 0.02f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = w * 0.055f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+        )
+
+        // 6. Google Maps Bottom ETA Card (#1C2128 with bright green ETA)
+        val ebTop = midBottom + h * 0.016f
+        val ebBottom = ebTop + h * 0.145f
+        canvas.drawRoundRect(
+            RectF(cardLeft, ebTop, cardRight, ebBottom),
+            w * 0.085f,
+            w * 0.085f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDarkMap) Color.parseColor("#1C2128") else Color.WHITE
+            }
+        )
+        val etaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#34A853")
+            textSize = w * 0.11f * fontScale
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(etaText, w * 0.5f, ebTop + (ebBottom - ebTop) * 0.46f, etaPaint)
+
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkMap) Color.parseColor("#9AA0A6") else Color.parseColor("#4B5563")
+            textSize = w * 0.065f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
-        val clippedStreet = if (streetText.length > 22) streetText.take(21) + "…" else streetText
-        canvas.drawText(clippedStreet, w * 0.5f, h * 0.855f, roadPaint)
+        canvas.drawText(subMeta, w * 0.5f, ebTop + (ebBottom - ebTop) * 0.78f, subPaint)
 
         // 7. Compress to compact JPEG suitable for BLE Vela Interconnect streaming
         val out = ByteArrayOutputStream()

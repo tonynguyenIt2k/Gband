@@ -1,8 +1,8 @@
 {
   "package": "com.aistudio.bandnav.mxbvkp",
   "name": "BandNav 11",
-  "versionName": "1.4.5",
-  "versionCode": 12,
+  "versionName": "1.5.0",
+  "versionCode": 13,
   "minPlatformVersion": 1000,
   "icon": "/common/logo.png",
   "deviceTypeList": [

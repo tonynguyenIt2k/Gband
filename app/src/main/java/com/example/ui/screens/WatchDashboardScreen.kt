@@ -705,13 +705,14 @@ fun WatchDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left: Realistic Watch Pill Hardware Preview
+                        // Left: Realistic Watch Hardware Preview (Mi Band 11 pill or Honor Watch 2 Pro 390x450)
                         MiBandMapPillCanvas(
                             config = uiState.preferences.interfaceConfig,
                             navigationStep = uiState.currentNavigation,
                             stripDiacritics = uiState.preferences.stripDiacritics,
+                            watchDeviceType = uiState.preferences.watchDeviceType,
                             modifier = Modifier
-                                .width(124.dp)
+                                .width(if (isHonorWatch) 144.dp else 124.dp)
                                 .clickable { onOpenCustomizer() }
                                 .testTag("home_watch_pill_preview")
                         )
@@ -740,9 +741,9 @@ fun WatchDashboardScreen(
                             HomeWatchMiniCard(
                                 icon = Icons.Rounded.Apps,
                                 iconTint = BadgeBlue,
-                                title = if (isHonorWatch) "Honor Choice Watch" else "Ứng dụng đồng hồ",
+                                title = if (isHonorWatch) "Watch 2 Pro (390×450)" else "Ứng dụng đồng hồ",
                                 subtitle = if (isHonorWatch) {
-                                    "Đồng bộ qua HONOR Health + BLE"
+                                    "Bản đồ + Sơ đồ rẽ qua HONOR Health"
                                 } else if (uiState.preferences.xiaomiAuthKey.length == 32) {
                                     "Sẵn sàng tải BandNav .rpk"
                                 } else {

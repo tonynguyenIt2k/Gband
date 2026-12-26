@@ -108,7 +108,8 @@ fun InterfaceCustomizerScreen(
         is BleConnectionState.Connected -> conn.deviceName
         is BleConnectionState.CompanionBridge -> conn.deviceName
         is BleConnectionState.Connecting -> conn.deviceName
-        BleConnectionState.Disconnected -> uiState.preferences.lastDeviceName ?: "Xiaomi Smart Band 11"
+        BleConnectionState.Disconnected -> uiState.preferences.lastDeviceName
+            ?: uiState.preferences.watchDeviceType.displayNameVi
     }
 
     Column(
@@ -223,7 +224,7 @@ fun InterfaceCustomizerScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Live Interactive Mi Band 11 Pill Map/Text Display
+                // Left: Live Interactive Watch Map/Text Display (Mi Band 11 or Honor Choice Watch 2 Pro)
                 Box(
                     modifier = Modifier
                         .weight(0.45f)
@@ -234,6 +235,7 @@ fun InterfaceCustomizerScreen(
                         config = config,
                         navigationStep = uiState.currentNavigation,
                         stripDiacritics = uiState.preferences.stripDiacritics,
+                        watchDeviceType = uiState.preferences.watchDeviceType,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -346,7 +348,7 @@ fun InterfaceCustomizerScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Màu nền bản đồ trên Mi Band 11",
+                        text = "Màu nền bản đồ trên ${uiState.preferences.watchDeviceType.displayNameVi}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

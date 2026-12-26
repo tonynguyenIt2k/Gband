@@ -111,6 +111,7 @@ fun WatchConnectionScreen(
     uiState: BandNavUiState,
     onToggleScan: () -> Unit,
     onSelectWatchDeviceType: (WatchDeviceType) -> Unit,
+    onSelectDisplayMode: (com.example.model.BandDisplayMode) -> Unit = {},
     onConnectDevice: (BleDeviceItem) -> Unit,
     onConnectViaMiFitnessBridge: (String, String) -> Unit,
     onDisconnectDevice: () -> Unit,
@@ -245,9 +246,13 @@ fun WatchConnectionScreen(
                         readiness = uiState.readiness,
                         activeDeviceName = activeName,
                         activeDeviceAddress = activeMac,
+                        interfaceConfig = uiState.preferences.interfaceConfig,
+                        currentNavigation = uiState.currentNavigation,
+                        stripDiacritics = uiState.preferences.stripDiacritics,
+                        onSelectDisplayMode = onSelectDisplayMode,
                         onActivateHonorBridge = {
                             onConnectViaMiFitnessBridge(
-                                activeName.ifBlank { "Honor Choice Watch" },
+                                activeName.ifBlank { "Honor Choice Watch 2 Pro" },
                                 activeMac?.takeIf { it.isNotBlank() } ?: "HONOR_HEALTH_BRIDGE"
                             )
                         },

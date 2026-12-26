@@ -44,12 +44,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.BandDisplayMode
+import com.example.model.BandInterfaceConfig
 import com.example.model.BleConnectionState
+import com.example.model.NavigationStep
 import com.example.model.WatchDeviceType
 import com.example.ui.SystemReadiness
 import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.CompanionBlue
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.XiaomiOrange
+import com.example.util.MapsNotificationParser
 
 @Composable
 fun WatchDeviceTypeSelectorPill(
@@ -114,6 +119,10 @@ fun HonorChoiceWatchCard(
     readiness: SystemReadiness,
     activeDeviceName: String,
     activeDeviceAddress: String?,
+    interfaceConfig: BandInterfaceConfig = BandInterfaceConfig(),
+    currentNavigation: NavigationStep = NavigationStep(),
+    stripDiacritics: Boolean = false,
+    onSelectDisplayMode: ((BandDisplayMode) -> Unit)? = null,
     onActivateHonorBridge: () -> Unit,
     onSendTestNavToWatch: () -> Unit,
     onOpenHonorHealth: () -> Unit,
@@ -124,6 +133,29 @@ fun HonorChoiceWatchCard(
     val isBridgeActive = connectionState is BleConnectionState.CompanionBridge &&
         connectionState.companionAppName == "HONOR Health"
     val isBleConnected = connectionState is BleConnectionState.Connected
+    val isMapMode = interfaceConfig.displayMode == BandDisplayMode.MAP
+
+    val previewStep = if (currentNavigation.isActive) {
+        currentNavigation
+    } else {
+        NavigationStep(
+            maneuver = com.example.model.ManeuverType.RIGHT,
+            distanceText = "120 m",
+            distanceMeters = 120,
+            instruction = "Rẽ phải vào đường Lê Lợi",
+            roadName = "Đường Lê Lợi",
+            etaText = "8 phút",
+            remainingDistance = "2,4 km",
+            nextManeuver = com.example.model.ManeuverType.LEFT,
+            nextDistanceText = "80 m",
+            isActive = true
+        )
+    }
+    val (previewTitle, previewBody) = if (isMapMode) {
+        MapsNotificationParser.formatForHonorWatchMap(previewStep, stripDiacritics)
+    } else {
+        MapsNotificationParser.formatForHonorWatch(previewStep, stripDiacritics)
+    }
 
     Surface(
         shape = RoundedCornerShape(26.dp),
@@ -160,13 +192,123 @@ fun HonorChoiceWatchCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Honor Choice Watch",
+                        text = stringResource(R.string.honor_watch2pro_title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = stringResource(R.string.honor_card_subtitle),
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Live Honor Choice Watch 2 Pro (390x450) Map + Route Schematic Preview
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("honor_watch2pro_map_preview_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MiBandMapPillCanvas(
+                            config = interfaceConfig,
+                            navigationStep = previewStep,
+                            stripDiacritics = stripDiacritics,
+                            watchDeviceType = WatchDeviceType.HONOR_CHOICE_WATCH,
+                            modifier = Modifier.width(96.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (isMapMode) "Thẻ bản đồ 390×450 + Sơ đồ rẽ" else "Thẻ chỉ đường chữ gọn",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = CompanionBlue
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF0E131B),
+                                border = BorderStroke(1.dp, Color(0xFF283244)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = previewTitle,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color(0xFF34D399),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = previewBody,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            lineHeight = 15.sp
+                                        ),
+                                        color = Color(0xFFE5E7EB),
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onSelectDisplayMode != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BandDisplayMode.entries.forEach { mode ->
+                                val selected = interfaceConfig.displayMode == mode
+                                Surface(
+                                    onClick = { onSelectDisplayMode(mode) },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) CompanionBlue else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) CompanionBlue else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("honor_mode_${mode.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (mode == BandDisplayMode.MAP) "Bản đồ + Sơ đồ" else "Chữ gọn",
+                                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.honor_watch2pro_map_note),
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -204,7 +346,7 @@ fun HonorChoiceWatchCard(
                 }
             }
 
-            // 3-step live Honor Choice Watch setup checklist
+            // 3-step live Honor Choice Watch 2 Pro setup checklist
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,

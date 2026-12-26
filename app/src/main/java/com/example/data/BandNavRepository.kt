@@ -11,7 +11,9 @@ import com.example.ble.RpkInstallState
 import com.example.ble.VelaQuickAppInstaller
 import com.example.ble.WatchAppsState
 import com.example.ble.XiaomiVelaProto
+import com.example.model.BandDisplayMode
 import com.example.model.BandNavPreferences
+import com.example.model.BandScreenProfile
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
 import com.example.model.DeliveryMode
@@ -744,17 +746,28 @@ class BandNavRepository(private val appContext: Context) {
         scope.launch {
             preferencesRepository.setWatchDeviceType(type)
             if (type == WatchDeviceType.HONOR_CHOICE_WATCH) {
+                preferencesRepository.setBandScreenProfile(BandScreenProfile.HONOR_CHOICE_WATCH)
                 pendingSppNav.set(null)
                 velaInstaller.closeNavigationSession()
                 appendLog(
                     "HONOR Health",
-                    "Đã chuyển sang chế độ Honor Choice Watch (Cầu nối HONOR Health + BLE)",
+                    "Đã chuyển sang chế độ Honor Choice Watch 2 Pro (390×450 • Bản đồ + Cầu nối HONOR Health)",
                     true
                 )
             } else {
+                if (preferences.value.bandScreenProfile == BandScreenProfile.HONOR_CHOICE_WATCH) {
+                    preferencesRepository.setBandScreenProfile(BandScreenProfile.BAND_11)
+                }
                 userManuallyClosedNavChannel.set(false)
                 autoConnectWatchNavIfReady()
             }
+        }
+    }
+
+    fun redispatchCurrentStepIfActive() {
+        val current = _currentNavigation.value
+        if (current.isActive) {
+            dispatchStepToBand(current, preferences.value, importantTurnBanner = true)
         }
     }
 
@@ -791,24 +804,33 @@ class BandNavRepository(private val appContext: Context) {
     ) {
         val isHonorWatch = prefs.watchDeviceType == WatchDeviceType.HONOR_CHOICE_WATCH ||
             (connectionState.value as? BleConnectionState.CompanionBridge)?.companionAppName == "HONOR Health"
+        val isMapDisplayMode = prefs.interfaceConfig.displayMode == BandDisplayMode.MAP
 
-        val (title, body) = if (isHonorWatch) {
-            MapsNotificationParser.formatForHonorWatch(
+        val (title, body) = when {
+            isHonorWatch && isMapDisplayMode -> MapsNotificationParser.formatForHonorWatchMap(
                 step = step,
                 stripDiacritics = prefs.stripDiacritics
             )
-        } else {
-            MapsNotificationParser.formatForBand(
+            isHonorWatch -> MapsNotificationParser.formatForHonorWatch(
+                step = step,
+                stripDiacritics = prefs.stripDiacritics
+            )
+            else -> MapsNotificationParser.formatForBand(
                 step = step,
                 stripDiacritics = prefs.stripDiacritics
             )
         }
 
-        // Render live bitmap frame + compact BandNav JSON payload
+        // Render live bitmap frame (390x450 map card for Honor Choice Watch 2 Pro, or Mi Band 11 HUD)
+        val effectiveProfile = if (isHonorWatch) {
+            BandScreenProfile.HONOR_CHOICE_WATCH
+        } else {
+            prefs.bandScreenProfile
+        }
         val frame = BandMapFrameRenderer.renderFrame(
             step = step,
             config = prefs.interfaceConfig,
-            profile = prefs.bandScreenProfile,
+            profile = effectiveProfile,
             stripDiacritics = prefs.stripDiacritics
         )
         _latestRenderedFrame.value = frame
@@ -818,7 +840,7 @@ class BandNavRepository(private val appContext: Context) {
             vibThreshold > 0 &&
             (step.vibrationPulses > 0 || step.distanceMeters == null || step.distanceMeters <= vibThreshold)
 
-        // Honor Choice Watch path: HONOR Health burst notification bridge + optional standard BLE GATT
+        // Honor Choice Watch 2 Pro path: HONOR Health burst bridge (390x450 map card + visual mini-map) + optional BLE GATT
         if (isHonorWatch) {
             var bleSent = false
             if (connectionState.value is BleConnectionState.Connected) {
@@ -829,12 +851,14 @@ class BandNavRepository(private val appContext: Context) {
                     val sent = mirrorNotifier.postMirrorNavigationNotification(
                         title = title,
                         body = body,
-                        honorBurstMode = true
+                        honorBurstMode = true,
+                        mapPreviewBitmap = if (isMapDisplayMode) frame.bitmap else null
                     )
+                    val modeTag = if (isMapDisplayMode) "Bản đồ 390×450 + Sơ đồ rẽ" else "Thẻ chữ gọn"
                     appendLog(
                         "HONOR Health",
                         if (sent) {
-                            "Đã đẩy sang Honor Choice Watch: $title"
+                            "Đã đẩy sang Watch 2 Pro ($modeTag): $title"
                         } else {
                             "Thiếu quyền gửi thông báo (POST_NOTIFICATIONS) để đồng bộ qua HONOR Health"
                         },
@@ -844,7 +868,7 @@ class BandNavRepository(private val appContext: Context) {
             } else if (!bleSent) {
                 appendLog(
                     "BLE GATT",
-                    "Honor Choice Watch không mở đặc tính ANS 0x2A46 — hãy dùng chế độ Tự động hoặc Cầu nối HONOR Health",
+                    "Honor Choice Watch 2 Pro không mở đặc tính ANS 0x2A46 — hãy dùng chế độ Tự động hoặc Cầu nối HONOR Health",
                     false
                 )
             }

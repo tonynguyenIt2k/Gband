@@ -51,6 +51,13 @@ object BandMapFrameRenderer {
         profile: BandScreenProfile,
         stripDiacritics: Boolean
     ): RenderedBandFrame {
+        if (profile == BandScreenProfile.HONOR_CHOICE_WATCH) {
+            return renderHonorWatch2ProMapCard(
+                step = step,
+                config = config,
+                stripDiacritics = stripDiacritics
+            )
+        }
         val w = profile.widthPx
         val h = profile.heightPx
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -307,6 +314,271 @@ object BandMapFrameRenderer {
             widthPx = w,
             heightPx = h,
             velaJsonPayload = json,
+            compactVelaJson = compactJson,
+            bleChunkCount = chunks
+        )
+    }
+
+    /**
+     * Renders a crisp 390x450 navigation map card tailored for Honor Choice Watch 2 Pro's
+     * 1.97" rectangular AMOLED display (attached to HONOR Health notifications via BigPictureStyle
+     * + LargeIcon and previewed inside BandNav 11).
+     */
+    fun renderHonorWatch2ProMapCard(
+        step: NavigationStep,
+        config: BandInterfaceConfig,
+        stripDiacritics: Boolean
+    ): RenderedBandFrame {
+        val w = BandScreenProfile.HONOR_CHOICE_WATCH.widthPx
+        val h = BandScreenProfile.HONOR_CHOICE_WATCH.heightPx
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val isDarkMap = config.mapThemeStyle == MapThemeStyle.DARK
+        val maneuver = if (step.isActive) step.maneuver else ManeuverType.RIGHT
+        val distanceText = if (step.isActive && step.distanceText.isNotBlank()) step.distanceText else "120 m"
+        val rawStreet = if (step.isActive) {
+            step.roadName.ifBlank { step.instruction.ifBlank { "Đường Lê Lợi" } }
+        } else {
+            "Đường Lê Lợi"
+        }
+        val streetText = if (stripDiacritics) {
+            MapsNotificationParser.stripVietnameseDiacritics(rawStreet)
+        } else {
+            rawStreet
+        }
+        val clockText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val etaText = if (step.isActive && step.etaText.isNotBlank()) step.etaText else "8 phút"
+        val subMeta = listOf(
+            if (step.isActive && step.remainingDistance.isNotBlank()) step.remainingDistance else "2,4 km",
+            if (step.isActive && step.etaClockText.isNotBlank()) "Đến ${step.etaClockText}" else clockText
+        ).filter { it.isNotBlank() }.joinToString(" • ")
+
+        // 1. Full-bleed dark/light street map base
+        canvas.drawColor(if (isDarkMap) Color.parseColor("#181C22") else Color.parseColor("#F3F1EC"))
+
+        val blockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkMap) Color.parseColor("#232933") else Color.parseColor("#E6E2D8")
+        }
+        canvas.drawRoundRect(RectF(w * 0.04f, h * 0.25f, w * 0.41f, h * 0.48f), 14f, 14f, blockPaint)
+        canvas.drawRoundRect(RectF(w * 0.59f, h * 0.25f, w * 0.96f, h * 0.48f), 14f, 14f, blockPaint)
+        canvas.drawRoundRect(RectF(w * 0.04f, h * 0.58f, w * 0.41f, h * 0.80f), 14f, 14f, blockPaint)
+        canvas.drawRoundRect(RectF(w * 0.59f, h * 0.58f, w * 0.96f, h * 0.80f), 14f, 14f, blockPaint)
+
+        // Park accent for realism
+        canvas.drawRoundRect(
+            RectF(w * 0.62f, h * 0.61f, w * 0.93f, h * 0.77f),
+            12f, 12f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDarkMap) Color.parseColor("#1A332A") else Color.parseColor("#D9EEDB")
+            }
+        )
+
+        // Intersecting avenues
+        val roadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkMap) Color.parseColor("#3F4756") else Color.WHITE
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 28f
+        }
+        val cx = w * 0.50f
+        val cy = h * 0.53f
+        canvas.drawLine(cx, h * 0.20f, cx, h * 0.84f, roadPaint)
+        canvas.drawLine(0f, cy, w.toFloat(), cy, roadPaint)
+        if (maneuver == ManeuverType.ROUNDABOUT) {
+            canvas.drawCircle(cx, cy, 46f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDarkMap) Color.parseColor("#3F4756") else Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = 22f
+            })
+        }
+
+        // 2. Active Google Maps Vivid Blue Route Line matching exact maneuver
+        val routePath = Path().apply {
+            moveTo(cx, h * 0.78f)
+            when (maneuver) {
+                ManeuverType.RIGHT -> {
+                    lineTo(cx, cy)
+                    lineTo(w * 0.96f, cy)
+                }
+                ManeuverType.SLIGHT_RIGHT -> {
+                    lineTo(cx, cy + 16f)
+                    lineTo(w * 0.86f, h * 0.30f)
+                }
+                ManeuverType.SHARP_RIGHT -> {
+                    lineTo(cx, cy)
+                    lineTo(w * 0.84f, h * 0.72f)
+                }
+                ManeuverType.LEFT -> {
+                    lineTo(cx, cy)
+                    lineTo(w * 0.04f, cy)
+                }
+                ManeuverType.SLIGHT_LEFT -> {
+                    lineTo(cx, cy + 16f)
+                    lineTo(w * 0.14f, h * 0.30f)
+                }
+                ManeuverType.SHARP_LEFT -> {
+                    lineTo(cx, cy)
+                    lineTo(w * 0.16f, h * 0.72f)
+                }
+                ManeuverType.U_TURN -> {
+                    lineTo(cx, cy)
+                    arcTo(RectF(cx - 58f, cy - 30f, cx, cy + 30f), 0f, -180f, false)
+                    lineTo(cx - 58f, h * 0.76f)
+                }
+                ManeuverType.ROUNDABOUT -> {
+                    lineTo(cx, cy + 46f)
+                    arcTo(RectF(cx - 46f, cy - 46f, cx + 46f, cy + 46f), 90f, -180f, false)
+                    lineTo(cx, h * 0.24f)
+                }
+                else -> {
+                    lineTo(cx, h * 0.24f)
+                }
+            }
+        }
+        val outlineStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkMap) Color.WHITE else Color.parseColor("#1D4ED8")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 24f
+        }
+        val routeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 17f
+        }
+        canvas.drawPath(routePath, outlineStroke)
+        canvas.drawPath(routePath, routeStroke)
+
+        // GPS Puck near bottom of route
+        val puckY = h * 0.72f
+        canvas.drawCircle(cx, puckY, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        canvas.drawCircle(cx, puckY, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        })
+        val puckArrow = Path().apply {
+            moveTo(cx, puckY - 10f)
+            lineTo(cx - 9f, puckY + 8f)
+            lineTo(cx, puckY + 4f)
+            lineTo(cx + 9f, puckY + 8f)
+            close()
+        }
+        canvas.drawPath(puckArrow, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A73E8") })
+
+        // Speed Limit Badge (Top-Left of map area)
+        if (config.speedDisplay != SpeedDisplayOption.OFF) {
+            val sx = w * 0.14f
+            val sy = h * 0.36f
+            canvas.drawCircle(sx, sy, 24f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+            canvas.drawCircle(sx, sy, 22f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#DC2626")
+                style = Paint.Style.STROKE
+                strokeWidth = 5f
+            })
+            val limPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#111827")
+                textSize = 20f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(step.speedLimitKmh.coerceIn(20, 120).toString(), sx, sy + 7f, limPaint)
+        }
+
+        // 3. Top Google Maps Forest-Green Turn Banner (#0F5338)
+        val bannerRect = RectF(12f, 12f, w - 12f, h * 0.255f)
+        canvas.drawRoundRect(bannerRect, 22f, 22f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F5338")
+        })
+        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 54f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(maneuver.arrowGlyph, 56f, 80f, glyphPaint)
+
+        val distPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 36f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+        canvas.drawText(distanceText, 98f, 58f, distPaint)
+
+        val streetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D1FAE5")
+            textSize = 22f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+        val clippedStreet = if (streetText.length > 22) streetText.take(21) + "…" else streetText
+        canvas.drawText(clippedStreet, 98f, 92f, streetPaint)
+
+        // 4. Bottom Dark ETA Card (#12161D)
+        val etaRect = RectF(12f, h * 0.815f, w - 12f, h - 12f)
+        canvas.drawRoundRect(etaRect, 20f, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#12161D")
+        })
+        val etaMainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#34A853")
+            textSize = 28f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+        canvas.drawText(etaText, 28f, h * 0.892f, etaMainPaint)
+
+        val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 18f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textAlign = Paint.Align.LEFT
+        }
+        canvas.drawText(subMeta, 28f, h * 0.945f, metaPaint)
+
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#16A34A")
+        }
+        canvas.drawRoundRect(RectF(w - 92f, h * 0.855f, w - 24f, h * 0.925f), 14f, 14f, badgePaint)
+        canvas.drawText(
+            if (step.isActive) "LIVE" else "MAP",
+            w - 58f,
+            h * 0.902f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 15f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+        )
+
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        val jpegBytes = out.toByteArray()
+
+        val compactJson = JSONObject().apply {
+            put("type", "honor_watch_2_pro_map")
+            put("m", maneuver.name)
+            put("glyph", maneuver.arrowGlyph)
+            put("d", distanceText)
+            put("r", streetText)
+            if (step.etaText.isNotBlank()) put("eta", step.etaText)
+            if (step.remainingDistance.isNotBlank()) put("rem", step.remainingDistance)
+            put("dark", isDarkMap)
+        }.toString()
+
+        val chunks = ((jpegBytes.size + BLE_MTU_PAYLOAD_BYTES - 1) / BLE_MTU_PAYLOAD_BYTES).coerceAtLeast(1)
+        return RenderedBandFrame(
+            bitmap = bitmap,
+            jpegBytes = jpegBytes,
+            widthPx = w,
+            heightPx = h,
+            velaJsonPayload = compactJson,
             compactVelaJson = compactJson,
             bleChunkCount = chunks
         )

@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -113,7 +114,8 @@ class BandMirrorNotifier(private val context: Context) {
     fun postMirrorNavigationNotification(
         title: String,
         body: String,
-        honorBurstMode: Boolean = false
+        honorBurstMode: Boolean = false,
+        mapPreviewBitmap: Bitmap? = null
     ): Boolean {
         if (!hasPostNotificationPermission()) return false
         ensureChannelsCreated()
@@ -135,12 +137,25 @@ class BandMirrorNotifier(private val context: Context) {
             .setSmallIcon(android.R.drawable.ic_menu_directions)
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
             .setOngoing(false)
             .setContentIntent(pendingIntent)
+
+        if (mapPreviewBitmap != null) {
+            builder
+                .setLargeIcon(mapPreviewBitmap)
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(mapPreviewBitmap)
+                        .bigLargeIcon(null as Bitmap?)
+                        .setBigContentTitle(title)
+                        .setSummaryText(body)
+                )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
 
         val notificationId = if (honorBurstMode) {
             // Cancel older mirror cards and rotate notification ID so HONOR Health treats

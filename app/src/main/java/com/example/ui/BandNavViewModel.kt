@@ -479,11 +479,19 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
 
     // Watch Interface Customizer actions
     fun setDisplayMode(mode: BandDisplayMode) {
-        viewModelScope.launch { repo.preferencesRepository.setDisplayMode(mode) }
+        viewModelScope.launch {
+            repo.preferencesRepository.setDisplayMode(mode)
+            delay(80L)
+            repo.redispatchCurrentStepIfActive()
+        }
     }
 
     fun setMapThemeStyle(style: MapThemeStyle) {
-        viewModelScope.launch { repo.preferencesRepository.setMapThemeStyle(style) }
+        viewModelScope.launch {
+            repo.preferencesRepository.setMapThemeStyle(style)
+            delay(80L)
+            repo.redispatchCurrentStepIfActive()
+        }
     }
 
     fun setXiaomiAuthKey(key: String) {

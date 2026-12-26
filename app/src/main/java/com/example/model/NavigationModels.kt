@@ -80,8 +80,8 @@ enum class WatchDeviceType(
         supportsVelaRpk = true
     ),
     HONOR_CHOICE_WATCH(
-        displayNameVi = "Honor Choice Watch",
-        shortLabelVi = "Honor Choice",
+        displayNameVi = "Honor Choice Watch 2 Pro",
+        shortLabelVi = "Watch 2 Pro",
         companionAppName = "HONOR Health",
         supportsVelaRpk = false
     )
@@ -96,7 +96,7 @@ enum class WatchBrand(val badgeLabel: String) {
 enum class BandScreenProfile(val labelVi: String, val widthPx: Int, val heightPx: Int) {
     BAND_11("Band 11 • 212×520", 212, 520),
     BAND_9_10("Band 9/10 • 192×490", 192, 490),
-    HONOR_CHOICE_WATCH("Honor Choice • 410×502", 410, 502)
+    HONOR_CHOICE_WATCH("Watch 2 Pro • 390×450", 390, 450)
 }
 
 enum class MapQualityZoom(val labelVi: String, val zoomScale: Float) {

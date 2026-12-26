@@ -471,6 +471,7 @@ fun BandNavApp(
                                         }
                                     },
                                     onSelectWatchDeviceType = viewModel::selectWatchDeviceType,
+                                    onSelectDisplayMode = viewModel::setDisplayMode,
                                     onConnectDevice = viewModel::connectToDevice,
                                     onConnectViaMiFitnessBridge = { name, addr ->
                                         val isHonor = uiState.preferences.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH
@@ -490,7 +491,7 @@ fun BandNavApp(
                                     onSendTestNavToWatch = {
                                         viewModel.sendTestNavigationStep()
                                         val msg = if (uiState.preferences.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH) {
-                                            "Đã đẩy chỉ dẫn thử sang Honor Choice Watch (HONOR Health)"
+                                            "Đã đẩy thẻ bản đồ 390×450 + sơ đồ rẽ sang Honor Choice Watch 2 Pro"
                                         } else {
                                             "Đã đẩy chỉ dẫn thử qua SPP & HUD BandNav 11"
                                         }

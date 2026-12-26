@@ -56,8 +56,45 @@ class HonorChoiceWatchSupportTest {
         assertFalse(honorItem.isXiaomiLikely)
 
         assertEquals("HONOR Health", WatchDeviceType.HONOR_CHOICE_WATCH.companionAppName)
+        assertEquals("Honor Choice Watch 2 Pro", WatchDeviceType.HONOR_CHOICE_WATCH.displayNameVi)
         assertFalse(WatchDeviceType.HONOR_CHOICE_WATCH.supportsVelaRpk)
+        assertEquals(390, com.example.model.BandScreenProfile.HONOR_CHOICE_WATCH.widthPx)
+        assertEquals(450, com.example.model.BandScreenProfile.HONOR_CHOICE_WATCH.heightPx)
         assertEquals("Mi Fitness", WatchDeviceType.XIAOMI_BAND_11.companionAppName)
         assertTrue(WatchDeviceType.XIAOMI_BAND_11.supportsVelaRpk)
+    }
+
+    @Test
+    fun formatForHonorWatchMapBuildsVisualRouteDiagramForAllKeyManeuvers() {
+        val rightStep = NavigationStep(
+            maneuver = ManeuverType.RIGHT,
+            distanceText = "120 m",
+            roadName = "Đường Lê Lợi",
+            etaText = "8 phút",
+            remainingDistance = "2,4 km",
+            etaClockText = "14:25",
+            nextManeuver = ManeuverType.LEFT,
+            nextDistanceText = "80 m",
+            isActive = true
+        )
+        val (rightTitle, rightBody) = MapsNotificationParser.formatForHonorWatchMap(rightStep, stripDiacritics = false)
+        assertEquals("→ 120 m • Rẽ phải", rightTitle)
+        assertTrue(rightBody.contains("┏━━▶ Đường Lê Lợi"))
+        assertTrue(rightBody.contains("Tiếp: ← 80 m"))
+        assertTrue(rightBody.contains("8 phút • 2,4 km • Đến 14:25"))
+
+        val leftStep = rightStep.copy(maneuver = ManeuverType.LEFT, roadName = "Nguyễn Huệ")
+        val (_, leftBody) = MapsNotificationParser.formatForHonorWatchMap(leftStep, stripDiacritics = false)
+        assertTrue(leftBody.contains("◀━━┓ Nguyễn Huệ"))
+
+        val roundaboutStep = rightStep.copy(maneuver = ManeuverType.ROUNDABOUT, roadName = "Ngã 6")
+        val (_, rbBody) = MapsNotificationParser.formatForHonorWatchMap(roundaboutStep, stripDiacritics = true)
+        assertTrue(rbBody.contains("╭─▶ Nga 6"))
+        assertTrue(rbBody.contains("╰─╯"))
+
+        val uTurnStep = rightStep.copy(maneuver = ManeuverType.U_TURN, roadName = "Hai Bà Trưng")
+        val (_, utBody) = MapsNotificationParser.formatForHonorWatchMap(uTurnStep, stripDiacritics = false)
+        assertTrue(utBody.contains("╭━┓ Hai Bà Trưng"))
+        assertTrue(utBody.contains("▼ ┃"))
     }
 }

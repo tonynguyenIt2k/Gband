@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,6 +74,7 @@ import com.example.model.ManeuverType
 import com.example.model.MapThemeStyle
 import com.example.model.NavigationStep
 import com.example.model.SpeedDisplayOption
+import com.example.model.WatchDeviceType
 import com.example.ui.theme.BadgeBlue
 import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.SpaceGroteskFamily
@@ -86,7 +88,8 @@ fun MiBandMapPillCanvas(
     config: BandInterfaceConfig,
     navigationStep: NavigationStep,
     stripDiacritics: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    watchDeviceType: WatchDeviceType = WatchDeviceType.XIAOMI_BAND_11
 ) {
     val rotation by animateFloatAsState(
         targetValue = config.wristOrientation.rotationDegrees,
@@ -124,60 +127,89 @@ fun MiBandMapPillCanvas(
         HeaderInfoOption.HIDDEN -> ""
     }
 
-    // Pill-shaped Mi Band 11 Hardware Frame
+    val isHonorWatch2Pro = watchDeviceType == WatchDeviceType.HONOR_CHOICE_WATCH
+    val outerShape = if (isHonorWatch2Pro) RoundedCornerShape(24.dp) else RoundedCornerShape(percent = 50)
+    val innerShape = if (isHonorWatch2Pro) RoundedCornerShape(18.dp) else RoundedCornerShape(percent = 50)
+    val watchAspectRatio = if (isHonorWatch2Pro) 390f / 450f else 0.47f
+
+    // Hardware Frame: Honor Choice Watch 2 Pro (1.97" 390x450 + rotating crown) or Mi Band 11 pill
     Box(
         modifier = modifier
-            .aspectRatio(0.47f)
-            .rotate(rotation)
-            .shadow(14.dp, RoundedCornerShape(percent = 50), clip = false)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(Color(0xFF15161A))
-            .border(
-                width = 2.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFF6B7280), Color(0xFF111827), Color(0xFF4B5563))
-                ),
-                shape = RoundedCornerShape(percent = 50)
-            )
-            .padding(7.dp)
+            .rotate(rotation),
+        contentAlignment = Alignment.Center
     ) {
+        if (isHonorWatch2Pro) {
+            // Physical rotating crown on the right edge of Honor Choice Watch 2 Pro
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .offset(x = 4.dp, y = (-18).dp)
+                    .width(7.dp)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF9CA3AF), Color(0xFF4B5563), Color(0xFF6B7280))
+                        )
+                    )
+            )
+        }
+
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(percent = 50))
-                .background(Color(0xFF06080C))
+                .fillMaxWidth()
+                .aspectRatio(watchAspectRatio)
+                .shadow(14.dp, outerShape, clip = false)
+                .clip(outerShape)
+                .background(if (isHonorWatch2Pro) Color(0xFF1A1D24) else Color(0xFF15161A))
+                .border(
+                    width = if (isHonorWatch2Pro) 2.5.dp else 2.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF8B95A5), Color(0xFF1F242D), Color(0xFF5A6373))
+                    ),
+                    shape = outerShape
+                )
+                .padding(if (isHonorWatch2Pro) 6.dp else 7.dp)
         ) {
-            AnimatedContent(
-                targetState = config.displayMode,
-                transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(180))) },
-                label = "band_mode_switch"
-            ) { mode ->
-                if (mode == BandDisplayMode.MAP) {
-                    MapModeBandFace(
-                        config = config,
-                        isDarkMap = isDarkMap,
-                        maneuver = activeManeuver,
-                        distanceText = rawDistance,
-                        streetText = streetDisplay,
-                        headerText = headerText
-                    )
-                } else {
-                    TextModeBandFace(
-                        config = config,
-                        maneuver = activeManeuver,
-                        distanceText = rawDistance,
-                        streetText = streetDisplay,
-                        headerText = headerText
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(innerShape)
+                    .background(Color(0xFF06080C))
+            ) {
+                AnimatedContent(
+                    targetState = config.displayMode,
+                    transitionSpec = { fadeIn(tween(220)).togetherWith(fadeOut(tween(180))) },
+                    label = "band_mode_switch"
+                ) { mode ->
+                    if (mode == BandDisplayMode.MAP) {
+                        MapModeBandFace(
+                            config = config,
+                            isDarkMap = isDarkMap,
+                            isWideWatch = isHonorWatch2Pro,
+                            maneuver = activeManeuver,
+                            distanceText = rawDistance,
+                            streetText = streetDisplay,
+                            headerText = headerText
+                        )
+                    } else {
+                        TextModeBandFace(
+                            config = config,
+                            maneuver = activeManeuver,
+                            distanceText = rawDistance,
+                            streetText = streetDisplay,
+                            headerText = headerText
+                        )
+                    }
+                }
+
+                if (config.brightness.dimOverlayAlpha > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = config.brightness.dimOverlayAlpha))
                     )
                 }
-            }
-
-            if (config.brightness.dimOverlayAlpha > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = config.brightness.dimOverlayAlpha))
-                )
             }
         }
     }
@@ -187,6 +219,7 @@ fun MiBandMapPillCanvas(
 private fun MapModeBandFace(
     config: BandInterfaceConfig,
     isDarkMap: Boolean,
+    isWideWatch: Boolean,
     maneuver: ManeuverType,
     distanceText: String,
     streetText: String,
@@ -422,7 +455,13 @@ private fun MapModeBandFace(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (isDarkMap) 106.dp else 86.dp),
+                .padding(
+                    bottom = when {
+                        isWideWatch -> 64.dp
+                        isDarkMap -> 106.dp
+                        else -> 86.dp
+                    }
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {

@@ -142,15 +142,17 @@
     <string name="spp_hint_hyperos_disconnected">Mẹo HyperOS: ngay cả khi đã gỡ Mi Fitness, dịch vụ Xiaomi Interconnectivity (mi_connect_service) vẫn có thể chiếm kênh Bluetooth của đồng hồ.</string>
     <string name="spp_hint_wait_watch_handshake">Mở BandNav 11 trên đồng hồ rồi chạm nhẹ 1 lần vào màn hình đồng hồ để bắt tay. Nếu vẫn báo E1000, hãy bấm Sao chép ở mục Nhật ký SPP gần nhất.</string>
 
-    <!-- Honor Choice Watch support -->
-    <string name="honor_card_subtitle">Đồng bộ Google Maps &amp; BandNav Map qua HONOR Health + BLE</string>
+    <!-- Honor Choice Watch 2 Pro support -->
+    <string name="honor_watch2pro_title">Honor Choice Watch 2 Pro</string>
+    <string name="honor_card_subtitle">1.97" AMOLED 390×450 • Bản đồ &amp; sơ đồ rẽ qua HONOR Health</string>
+    <string name="honor_watch2pro_map_note">BandNav 11 tự động xuất khung bản đồ 390×450 kèm sơ đồ rẽ trực quan qua HONOR Health mỗi ngã rẽ. Do Watch 2 Pro dùng hệ điều hành RTOS đóng (không cài được app .rpk ngoài), chỉ đường sẽ hiển thị dưới dạng thẻ bản đồ/sơ đồ rẽ trong thông báo HONOR Health.</string>
     <string name="honor_activate_bridge">Kích hoạt Cầu nối HONOR Health</string>
     <string name="honor_bridge_active_badge">Đã kích hoạt Cầu nối HONOR Health</string>
-    <string name="honor_test_nav_cta">Gửi thử chỉ đường lên Honor Choice Watch</string>
+    <string name="honor_test_nav_cta">Gửi thử bản đồ chỉ đường lên Watch 2 Pro</string>
     <string name="honor_open_health_cta">Mở HONOR Health</string>
     <string name="honor_step_maps_access">1. Quyền đọc chỉ dẫn từ Google Maps</string>
-    <string name="honor_step_post_notif">2. Quyền gửi thẻ chỉ đường sang HONOR Health</string>
+    <string name="honor_step_post_notif">2. Quyền gửi thẻ bản đồ sang HONOR Health</string>
     <string name="honor_step_health_toggle">3. Trong HONOR Health → Thiết bị → Thông báo → bật BandNav 11</string>
-    <string name="settings_honor_tip_title">Hướng dẫn đồng bộ Honor Choice Watch qua HONOR Health</string>
-    <string name="settings_honor_tip_body">Mở HONOR Health → Thiết bị → HONOR CHOICE Watch → Thông báo → Bật thông báo cho BandNav 11 (nên tắt giới hạn pin nền cho HONOR Health). Khi bạn dẫn đường bằng Google Maps hoặc BandNav Map, mỗi ngã rẽ sẽ tự động hiện mũi tên + khoảng cách + tên đường trên đồng hồ.</string>
+    <string name="settings_honor_tip_title">Hướng dẫn hiện chỉ đường trên Honor Choice Watch 2 Pro</string>
+    <string name="settings_honor_tip_body">Mở HONOR Health → Thiết bị → HONOR CHOICE Watch 2 Pro → Thông báo → Bật thông báo cho BandNav 11 (tắt hạn chế pin nền cho HONOR Health). Khi bật chế độ Bản đồ, mỗi ngã rẽ từ Google Maps hoặc BandNav Map sẽ gửi thẻ bản đồ 390×450 kèm sơ đồ mũi tên + tên đường + ETA sang đồng hồ.</string>
 </resources>

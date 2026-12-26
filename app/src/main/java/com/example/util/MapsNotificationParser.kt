@@ -373,4 +373,102 @@ object MapsNotificationParser {
             rawTitle to rawBody
         }
     }
+
+    /**
+     * Formats a visual mini-map route schematic + turn card for Honor Choice Watch 2 Pro's
+     * wide 1.97" (390x450) AMOLED notification view when BandDisplayMode.MAP is selected.
+     * Even when HONOR Health's RTOS strips notification images, the watch still renders a
+     * clear directional road diagram with road name, next turn, and ETA.
+     */
+    fun formatForHonorWatchMap(step: NavigationStep, stripDiacritics: Boolean): Pair<String, String> {
+        val rawTitle = buildString {
+            append(step.maneuver.arrowGlyph)
+            if (step.distanceText.isNotBlank()) {
+                append(' ')
+                append(step.distanceText)
+                append(" • ")
+                append(step.maneuver.vietnameseLabel)
+            } else {
+                append(' ')
+                append(step.maneuver.vietnameseLabel)
+            }
+        }
+
+        val road = step.roadName.ifBlank { step.instruction }.ifBlank { step.maneuver.vietnameseLabel }
+        val diagramLines = when (step.maneuver) {
+            ManeuverType.RIGHT -> listOf(
+                "┏━━▶ $road",
+                "┃"
+            )
+            ManeuverType.SLIGHT_RIGHT -> listOf(
+                "  ↗ $road",
+                "┃"
+            )
+            ManeuverType.SHARP_RIGHT -> listOf(
+                "┏━↘ $road",
+                "┃"
+            )
+            ManeuverType.LEFT -> listOf(
+                "◀━━┓ $road",
+                "   ┃"
+            )
+            ManeuverType.SLIGHT_LEFT -> listOf(
+                "↖  $road",
+                "  ┃"
+            )
+            ManeuverType.SHARP_LEFT -> listOf(
+                "↙━┓ $road",
+                "  ┃"
+            )
+            ManeuverType.U_TURN -> listOf(
+                "╭━┓ $road",
+                "▼ ┃"
+            )
+            ManeuverType.ROUNDABOUT -> listOf(
+                "╭─▶ $road",
+                "╰─╯"
+            )
+            ManeuverType.ARRIVED -> listOf(
+                "★ $road"
+            )
+            else -> listOf(
+                "  ▲ $road",
+                "  ┃"
+            )
+        }
+
+        val lines = mutableListOf<String>()
+        lines.addAll(diagramLines)
+
+        if (step.nextManeuver != null) {
+            val nextPart = buildString {
+                append("Tiếp: ")
+                append(step.nextManeuver.arrowGlyph)
+                if (step.nextDistanceText.isNotBlank()) {
+                    append(' ')
+                    append(step.nextDistanceText)
+                } else {
+                    append(' ')
+                    append(step.nextManeuver.vietnameseLabel)
+                }
+            }
+            lines += nextPart
+        }
+
+        val footerParts = buildList {
+            if (step.etaText.isNotBlank()) add(step.etaText)
+            if (step.remainingDistance.isNotBlank()) add(step.remainingDistance)
+            if (step.etaClockText.isNotBlank()) add("Đến ${step.etaClockText}")
+        }
+        if (footerParts.isNotEmpty()) {
+            lines += footerParts.joinToString(" • ")
+        }
+
+        val rawBody = lines.joinToString("\n")
+        return if (stripDiacritics) {
+            stripVietnameseDiacritics(rawTitle) to stripVietnameseDiacritics(rawBody)
+        } else {
+            rawTitle to rawBody
+        }
+    }
 }

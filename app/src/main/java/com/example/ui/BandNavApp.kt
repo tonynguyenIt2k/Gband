@@ -377,8 +377,9 @@ fun BandNavApp(
                                     },
                                     onSendTestStep = {
                                         viewModel.sendTestNavigationStep()
+                                        val watchLabel = uiState.preferences.watchDeviceType.displayNameVi
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("Đã gửi mẫu chỉ dẫn lên Mi Band 11")
+                                            snackbarHostState.showSnackbar("Đã gửi mẫu chỉ dẫn lên $watchLabel")
                                         }
                                     },
                                     onOpenNotificationAccess = {
@@ -469,24 +470,32 @@ fun BandNavApp(
                                             }
                                         }
                                     },
+                                    onSelectWatchDeviceType = viewModel::selectWatchDeviceType,
                                     onConnectDevice = viewModel::connectToDevice,
                                     onConnectViaMiFitnessBridge = { name, addr ->
-                                        viewModel.connectViaMiFitnessBridge(name, addr)
+                                        val isHonor = uiState.preferences.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH
+                                        val companionLabel = if (isHonor) "HONOR Health" else "Mi Fitness"
+                                        viewModel.connectViaCompanionBridge(name, addr, companionLabel)
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("Đã liên kết $name qua Cầu nối Mi Fitness")
+                                            snackbarHostState.showSnackbar("Đã liên kết $name qua Cầu nối $companionLabel")
                                         }
                                     },
                                     onDisconnectDevice = viewModel::disconnectDevice,
                                     onVibrateTest = {
                                         viewModel.vibrateBandTest()
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("Đã gửi tín hiệu rung thử tới vòng tay")
+                                            snackbarHostState.showSnackbar("Đã gửi tín hiệu rung thử tới đồng hồ")
                                         }
                                     },
                                     onSendTestNavToWatch = {
                                         viewModel.sendTestNavigationStep()
+                                        val msg = if (uiState.preferences.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH) {
+                                            "Đã đẩy chỉ dẫn thử sang Honor Choice Watch (HONOR Health)"
+                                        } else {
+                                            "Đã đẩy chỉ dẫn thử qua SPP & HUD BandNav 11"
+                                        }
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("Đã đẩy chỉ dẫn thử qua SPP & HUD BandNav 11")
+                                            snackbarHostState.showSnackbar(msg)
                                         }
                                     },
                                     onToggleLiveWatchNavChannel = {
@@ -546,6 +555,14 @@ fun BandNavApp(
                                             }
                                         }
                                     },
+                                    onOpenHonorHealth = {
+                                        val opened = MapsIntentHelper.openHonorHealthApp(context)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở HONOR Health trên thiết bị")
+                                            }
+                                        }
+                                    },
                                     onRequestBlePermissions = ::requestBlePermissions,
                                     onRequestEnableBluetooth = ::requestEnableBluetooth,
                                     onRequestLocationPermission = ::requestLocationPermission,
@@ -592,6 +609,14 @@ fun BandNavApp(
                                         if (!opened) {
                                             scope.launch {
                                                 snackbarHostState.showSnackbar("Chưa cài đặt Mi Fitness trên thiết bị")
+                                            }
+                                        }
+                                    },
+                                    onOpenHonorHealth = {
+                                        val opened = MapsIntentHelper.openHonorHealthApp(context)
+                                        if (!opened) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Không thể mở HONOR Health trên thiết bị")
                                             }
                                         }
                                     },

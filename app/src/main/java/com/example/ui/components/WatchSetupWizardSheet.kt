@@ -242,9 +242,9 @@ fun WatchSetupWizardContent(
                 val conn = uiState.connectionState
                 val devices = (uiState.bondedDevices + uiState.scannedDevices)
                     .distinctBy { it.address }
-                    .let { list -> if (uiState.preferences.xiaomiFilterOnly) list.filter { it.isXiaomiLikely } else list }
-                val primaryBand = devices.firstOrNull { it.isXiaomiLikely }
-                    ?: uiState.bondedDevices.firstOrNull { it.isXiaomiLikely }
+                    .let { list -> if (uiState.preferences.xiaomiFilterOnly) list.filter { it.isSupportedWatchLikely } else list }
+                val primaryBand = devices.firstOrNull { it.isSupportedWatchLikely }
+                    ?: uiState.bondedDevices.firstOrNull { it.isSupportedWatchLikely }
                 val fallbackBandName = primaryBand?.name
                     ?: uiState.preferences.lastDeviceName
                     ?: "Xiaomi Smart Band 11"

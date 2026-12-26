@@ -413,13 +413,16 @@ class VelaQuickAppInstaller(
                 }
             }
         } finally {
-            if (pausedBle) {
+            if (pausedBle && sppResult !is MiBandSppTransport.SppUploadResult.Success) {
                 bleManager.resumeBleAfterSpp(autoReconnect = true)
             }
         }
 
         when (val finalRes = sppResult) {
             is MiBandSppTransport.SppUploadResult.Success -> {
+                if (pausedBle) {
+                    blePausedForLiveNav.set(true)
+                }
                 _installState.value = RpkInstallState.Completed(
                     "Đã cài xong $displayName (${finalRes.bytesSent} bytes) qua ${finalRes.transportLabel} lên $resolvedName!"
                 )
@@ -429,9 +432,8 @@ class VelaQuickAppInstaller(
                         statusMessage = "Đã cập nhật ${latestApps.size} ứng dụng trên đồng hồ"
                     )
                 }
-                // Automatically open persistent live SPP channel so BandNav 11 on the watch links immediately
-                delay(1_200L)
-                yieldBleIfNeededForLiveNav()
+                // Automatically open persistent live SPP channel cleanly (without BLE reconnect race)
+                delay(950L)
                 val linked = sppTransport.ensureLiveNavSessionOpen(
                     macAddress = resolvedMac,
                     authKeyHex = cleanedKey

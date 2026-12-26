@@ -108,6 +108,7 @@ class MiBandSppTransport(
         val writeLock = Any()
         val ackQueue = LinkedBlockingQueue<Int>()
         val replyQueue = LinkedBlockingQueue<WatchPbReply>()
+        val liveRxDedupMs = HashMap<String, Long>()
         val closed = AtomicBoolean(false)
         @Volatile
         var rxLoopRunning: Boolean = false
@@ -187,10 +188,13 @@ class MiBandSppTransport(
                 when (val res = XiaomiVelaProto.readNextFrameDetailed(active.input, 450L)) {
                     is XiaomiVelaProto.FrameReadResult.Timeout -> continue
                     is XiaomiVelaProto.FrameReadResult.StreamClosed -> {
-                        active.closed.set(true)
+                        val wasAlive = !active.closed.getAndSet(true)
                         if (liveNavSession === active) {
                             liveNavSession = null
                             _navLinkState.value = WatchNavLinkState.Disconnected
+                        }
+                        if (wasAlive) {
+                            onLog("Vela NAV", "Kênh SPP dẫn đường đã ngắt (${res.reason})", false)
                         }
                         break
                     }
@@ -208,11 +212,21 @@ class MiBandSppTransport(
                             val l2Channel = f.body[0]
                             val opcode = f.body[1]
                             val rawPayload = f.body.copyOfRange(2, f.body.size)
-                            val sig = "${f.seq}:${rawPayload.contentHashCode()}"
-                            val isNew = synchronized(active.seenRxSignatures) {
-                                active.seenRxSignatures.add(sig)
+                            val sig = "${f.seq}:${l2Channel.toInt() and 0xFF}:${rawPayload.contentHashCode()}"
+                            val nowRx = System.currentTimeMillis()
+                            val isDuplicateRetransmit = synchronized(active.liveRxDedupMs) {
+                                val prevAt = active.liveRxDedupMs[sig]
+                                if (prevAt != null && (nowRx - prevAt) < 1_200L) {
+                                    true
+                                } else {
+                                    if (active.liveRxDedupMs.size > 256) {
+                                        active.liveRxDedupMs.entries.removeAll { (nowRx - it.value) > 5_000L }
+                                    }
+                                    active.liveRxDedupMs[sig] = nowRx
+                                    false
+                                }
                             }
-                            if (!isNew) continue
+                            if (isDuplicateRetransmit) continue
 
                             val dec = XiaomiVelaProto.decryptDataPayloadAuto(
                                 opcode = opcode,
@@ -284,20 +298,24 @@ class MiBandSppTransport(
                                         }
                                     }
                                 } else {
-                                    val logKey = "${l2Channel.toInt() and 0xFF}:${dec.packetType ?: -1}:${dec.packetId ?: -1}:${dec.verified}"
+                                    val chInt = l2Channel.toInt() and 0xFF
+                                    val isInterconnectCandidate = chInt != 1 ||
+                                        dec.packetType in setOf(18, 20, 25, 26, 27, 28)
+                                    val logKey = "$chInt:${dec.packetType ?: -1}:${dec.packetId ?: -1}:${dec.verified}"
                                     val now = System.currentTimeMillis()
                                     val prev = lastRxDiagnosticLogMs[logKey] ?: 0L
-                                    if (now - prev > 10_000L) {
+                                    val throttleMs = if (isInterconnectCandidate) 2_500L else 10_000L
+                                    if (now - prev > throttleMs) {
                                         lastRxDiagnosticLogMs[logKey] = now
                                         val ascii = inspectedBytes
                                             .filter { it in 32..126 }
                                             .toByteArray()
                                             .toString(Charsets.US_ASCII)
-                                            .take(36)
+                                            .take(40)
                                         val asciiSuffix = if (ascii.length >= 4) " txt=\"$ascii\"" else ""
                                         onLog(
                                             "Vela RX",
-                                            "ch=${l2Channel.toInt() and 0xFF} op=${opcode.toInt() and 0xFF} ok=${dec.verified} t=${dec.packetType ?: "-"} id=${dec.packetId ?: "-"} hex=${XiaomiVelaProto.bytesToHexPreview(inspectedBytes, 24)}$asciiSuffix",
+                                            "ch=$chInt op=${opcode.toInt() and 0xFF} ok=${dec.verified} t=${dec.packetType ?: "-"} id=${dec.packetId ?: "-"} hex=${XiaomiVelaProto.bytesToHexPreview(inspectedBytes, 28)}$asciiSuffix",
                                             true
                                         )
                                     }
@@ -611,6 +629,7 @@ class MiBandSppTransport(
                             val candidates = listOf(
                                 ProbeCandidate("NavMIS", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectMessagePacket(targetPkg, jsonBytes)),
                                 ProbeCandidate("NavMISFlat", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT, XiaomiVelaProto.buildInterconnectFlatMessagePacket(targetPkg, jsonBytes)),
+                                ProbeCandidate("NavIC25", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECTION_25, XiaomiVelaProto.buildInterconnection25MessagePacket(targetPkg, jsonBytes, cachedWatchAppSha)),
                                 ProbeCandidate("NavQAIC4", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha, XiaomiVelaProto.RPK_SUBTYPE_MESSAGE)),
                                 ProbeCandidate("NavQAIC5", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_THIRDPARTY_APP, XiaomiVelaProto.buildThirdPartyAppMessagePacket(targetPkg, jsonBytes, cachedWatchAppSha, XiaomiVelaProto.RPK_SUBTYPE_APP_DATA)),
                                 ProbeCandidate("NavIC18", XiaomiVelaProto.CHANNEL_PB, XiaomiVelaProto.PACKET_TYPE_INTERCONNECT_LEGACY, XiaomiVelaProto.buildLegacyInterconnectMessagePacket(targetPkg, jsonBytes)),

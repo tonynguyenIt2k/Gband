@@ -691,9 +691,11 @@ fun WatchDashboardScreen(
 
                 // Card 2: G Navigation Watch Preview + Pin / Tùy chỉnh giao diện / Ứng dụng
                 item {
+                    val isHonorWatch = uiState.preferences.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH
+                    val defaultWatchName = uiState.preferences.watchDeviceType.displayNameVi
                     val batteryText = when (conn) {
                         is BleConnectionState.Connected -> conn.batteryPercent?.let { "Pin $it%" } ?: "Đang kết nối BLE"
-                        is BleConnectionState.CompanionBridge -> "Cầu nối Mi Fitness"
+                        is BleConnectionState.CompanionBridge -> "Cầu nối ${conn.companionAppName}"
                         is BleConnectionState.Connecting -> "Đang kết nối…"
                         BleConnectionState.Disconnected -> uiState.preferences.lastDeviceName ?: "Chưa ghép nối"
                     }
@@ -703,7 +705,7 @@ fun WatchDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left: Realistic Mi Band 11 Pill Hardware Preview
+                        // Left: Realistic Watch Pill Hardware Preview
                         MiBandMapPillCanvas(
                             config = uiState.preferences.interfaceConfig,
                             navigationStep = uiState.currentNavigation,
@@ -723,7 +725,7 @@ fun WatchDashboardScreen(
                                 icon = Icons.Rounded.BatteryChargingFull,
                                 iconTint = BadgeGreen,
                                 title = batteryText,
-                                subtitle = uiState.preferences.lastDeviceName ?: "Xiaomi Smart Band 11",
+                                subtitle = uiState.preferences.lastDeviceName ?: defaultWatchName,
                                 onClick = onOpenConnectTab,
                                 tag = "home_battery_card"
                             )
@@ -738,8 +740,10 @@ fun WatchDashboardScreen(
                             HomeWatchMiniCard(
                                 icon = Icons.Rounded.Apps,
                                 iconTint = BadgeBlue,
-                                title = "Ứng dụng đồng hồ",
-                                subtitle = if (uiState.preferences.xiaomiAuthKey.length == 32) {
+                                title = if (isHonorWatch) "Honor Choice Watch" else "Ứng dụng đồng hồ",
+                                subtitle = if (isHonorWatch) {
+                                    "Đồng bộ qua HONOR Health + BLE"
+                                } else if (uiState.preferences.xiaomiAuthKey.length == 32) {
                                     "Sẵn sàng tải BandNav .rpk"
                                 } else {
                                     "Nạp từ nhật ký Mi Fitness"
@@ -797,7 +801,7 @@ fun WatchDashboardScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Tự động đồng bộ ngã rẽ sang Mi Band 11 khi chạy nền",
+                                            text = "Tự động đồng bộ ngã rẽ sang ${uiState.preferences.watchDeviceType.displayNameVi} khi chạy nền",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

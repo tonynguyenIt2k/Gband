@@ -320,4 +320,57 @@ object MapsNotificationParser {
             rawTitle to rawBody
         }
     }
+
+    /**
+     * Formats turn-by-turn navigation cleanly for Honor Choice Watch's wide rectangular AMOLED
+     * notification card (arrow + distance + action in title; road, next turn, and ETA in body).
+     */
+    fun formatForHonorWatch(step: NavigationStep, stripDiacritics: Boolean): Pair<String, String> {
+        val rawTitle = buildString {
+            append(step.maneuver.arrowGlyph)
+            if (step.distanceText.isNotBlank()) {
+                append(' ')
+                append(step.distanceText)
+                append(" • ")
+                append(step.maneuver.vietnameseLabel)
+            } else {
+                append(' ')
+                append(step.maneuver.vietnameseLabel)
+            }
+        }
+        val lines = mutableListOf<String>()
+        val primaryLine = step.roadName.ifBlank { step.instruction }.ifBlank { step.maneuver.vietnameseLabel }
+        lines += primaryLine
+
+        if (step.nextManeuver != null) {
+            val nextPart = buildString {
+                append("Sau đó: ")
+                append(step.nextManeuver.arrowGlyph)
+                if (step.nextDistanceText.isNotBlank()) {
+                    append(' ')
+                    append(step.nextDistanceText)
+                } else {
+                    append(' ')
+                    append(step.nextManeuver.vietnameseLabel)
+                }
+            }
+            lines += nextPart
+        }
+
+        val footerParts = buildList {
+            if (step.etaText.isNotBlank()) add(step.etaText)
+            if (step.remainingDistance.isNotBlank()) add(step.remainingDistance)
+            if (step.etaClockText.isNotBlank()) add("Đến ${step.etaClockText}")
+        }
+        if (footerParts.isNotEmpty()) {
+            lines += footerParts.joinToString(" • ")
+        }
+
+        val rawBody = lines.joinToString("\n")
+        return if (stripDiacritics) {
+            stripVietnameseDiacritics(rawTitle) to stripVietnameseDiacritics(rawBody)
+        } else {
+            rawTitle to rawBody
+        }
+    }
 }

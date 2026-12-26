@@ -29,6 +29,7 @@ import com.example.model.SpeedDisplayOption
 import com.example.model.SyncLogEntry
 import com.example.model.TravelMode
 import com.example.model.VibrationDistanceOption
+import com.example.model.WatchDeviceType
 import com.example.model.WristOrientation
 import com.example.util.ExtractedMiBandInfo
 import com.example.util.GitHubReleaseInfo
@@ -63,7 +64,8 @@ data class SystemReadiness(
     val notificationListenerGranted: Boolean = false,
     val postNotificationGranted: Boolean = false,
     val googleMapsInstalled: Boolean = false,
-    val miFitnessInstalled: Boolean = false
+    val miFitnessInstalled: Boolean = false,
+    val honorHealthInstalled: Boolean = false
 )
 
 data class BandNavUiState(
@@ -228,6 +230,9 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
                     repo.startLocationTrackingIfPermitted()
                 }
             }
+            if (snapshot.bluetoothEnabled && snapshot.bluetoothPermissionsGranted) {
+                repo.autoConnectWatchNavIfReady()
+            }
         }
     }
 
@@ -241,7 +246,8 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             notificationListenerGranted = MapsIntentHelper.isNotificationListenerEnabled(appContext),
             postNotificationGranted = repo.mirrorNotifier.hasPostNotificationPermission(),
             googleMapsInstalled = MapsIntentHelper.isGoogleMapsInstalled(appContext),
-            miFitnessInstalled = MapsIntentHelper.isMiFitnessInstalled(appContext)
+            miFitnessInstalled = MapsIntentHelper.isMiFitnessInstalled(appContext),
+            honorHealthInstalled = MapsIntentHelper.isHonorHealthInstalled(appContext)
         )
     }
 
@@ -405,6 +411,14 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
         repo.connectViaMiFitnessBridge(deviceName, address)
     }
 
+    fun connectViaCompanionBridge(deviceName: String, address: String, companionAppName: String) {
+        repo.connectViaCompanionBridge(deviceName, address, companionAppName)
+    }
+
+    fun selectWatchDeviceType(type: WatchDeviceType) {
+        repo.selectWatchDeviceType(type)
+    }
+
     fun disconnectDevice() {
         repo.disconnectDevice()
     }
@@ -553,15 +567,19 @@ class BandNavViewModel(application: Application) : AndroidViewModel(application)
             val mac = device.macAddress
             if (!mac.isNullOrBlank()) {
                 repo.preferencesRepository.saveLastDevice(device.deviceName, mac)
-                repo.connectToDevice(
-                    BleDeviceItem(
-                        name = device.deviceName,
-                        address = mac,
-                        rssi = 0,
-                        isXiaomiLikely = true,
-                        isBonded = true
+                if (!device.authKeyHex.isNullOrBlank() && device.authKeyHex.length == 32) {
+                    repo.connectWatchNavChannel()
+                } else {
+                    repo.connectToDevice(
+                        BleDeviceItem(
+                            name = device.deviceName,
+                            address = mac,
+                            rssi = 0,
+                            isXiaomiLikely = true,
+                            isBonded = true
+                        )
                     )
-                )
+                }
             }
             repo.appendLog(
                 "Mi Fitness Log",

@@ -21,6 +21,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
+import com.example.model.WatchBrand
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +52,10 @@ class MiBandBleManager(
         val SERVICE_XIAOMI_FEE1: UUID = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
         val SERVICE_XIAOMI_FE95: UUID = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
         val SERVICE_XIAOMI_FDAB: UUID = UUID.fromString("0000fdab-0000-1000-8000-00805f9b34fb")
+        // Honor / Honor Choice Watch common BLE service UUIDs
+        val SERVICE_HONOR_FE86: UUID = UUID.fromString("0000fe86-0000-1000-8000-00805f9b34fb")
+        val SERVICE_HONOR_FEEA: UUID = UUID.fromString("0000feea-0000-1000-8000-00805f9b34fb")
+        val SERVICE_HONOR_3802: UUID = UUID.fromString("00003802-0000-1000-8000-00805f9b34fb")
         val CHAR_XIAOMI_ALERT_FALLBACK: UUID = UUID.fromString("00000003-0000-3512-2118-0009af100700")
         val CHAR_XIAOMI_AUTH: UUID = UUID.fromString("00000009-0000-3512-2118-0009af100700")
         val SERVICE_XIAOMI_OTA: UUID = UUID.fromString("00001530-0000-3512-2118-0009af100700")
@@ -181,12 +186,14 @@ class MiBandBleManager(
             osConnected.forEach { device ->
                 val address = device.address ?: return@forEach
                 val name = device.name?.takeIf { it.isNotBlank() } ?: "Thiết bị BLE ($address)"
+                val brand = detectWatchBrand(name, emptyList())
                 combined[address] = BleDeviceItem(
                     name = name,
                     address = address,
                     rssi = -40,
-                    isXiaomiLikely = isLikelyXiaomiBand(name, emptyList()),
-                    isBonded = true
+                    isXiaomiLikely = brand == WatchBrand.XIAOMI,
+                    isBonded = true,
+                    watchBrand = brand
                 )
             }
 
@@ -195,17 +202,19 @@ class MiBandBleManager(
                 val address = device.address ?: return@forEach
                 if (combined.containsKey(address)) return@forEach
                 val name = device.name?.takeIf { it.isNotBlank() } ?: "Thiết bị Bluetooth"
+                val brand = detectWatchBrand(name, emptyList())
                 combined[address] = BleDeviceItem(
                     name = name,
                     address = address,
                     rssi = 0,
-                    isXiaomiLikely = isLikelyXiaomiBand(name, emptyList()),
-                    isBonded = true
+                    isXiaomiLikely = brand == WatchBrand.XIAOMI,
+                    isBonded = true,
+                    watchBrand = brand
                 )
             }
 
             _bondedDevices.value = combined.values.sortedWith(
-                compareByDescending<BleDeviceItem> { it.isXiaomiLikely }
+                compareByDescending<BleDeviceItem> { it.isSupportedWatchLikely }
                     .thenByDescending { it.rssi != 0 }
                     .thenBy { it.name }
             )
@@ -245,7 +254,7 @@ class MiBandBleManager(
             _isScanning.value = true
             mainHandler.removeCallbacks(stopScanRunnable)
             mainHandler.postDelayed(stopScanRunnable, SCAN_TIMEOUT_MS)
-            onLog("BLE", "Đang quét Mi Band 11 gần đây…", true)
+            onLog("BLE", "Đang quét Mi Band 11 & Honor Choice Watch gần đây…", true)
             true
         } catch (e: SecurityException) {
             _isScanning.value = false
@@ -287,7 +296,7 @@ class MiBandBleManager(
             }
 
             val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
-            val xiaomiLikely = isLikelyXiaomiBand(deviceName, serviceUuids)
+            val brand = detectWatchBrand(deviceName, serviceUuids)
             val isBonded = try {
                 hasConnectPermission() && device.bondState == BluetoothDevice.BOND_BONDED
             } catch (_: SecurityException) {
@@ -298,13 +307,14 @@ class MiBandBleManager(
                 name = deviceName,
                 address = address,
                 rssi = result.rssi,
-                isXiaomiLikely = xiaomiLikely,
+                isXiaomiLikely = brand == WatchBrand.XIAOMI,
                 isBonded = isBonded,
-                lastSeenMs = System.currentTimeMillis()
+                lastSeenMs = System.currentTimeMillis(),
+                watchBrand = brand
             )
             discoveredMap[address] = item
             _scannedDevices.value = discoveredMap.values
-                .sortedWith(compareByDescending<BleDeviceItem> { it.isXiaomiLikely }.thenByDescending { it.rssi })
+                .sortedWith(compareByDescending<BleDeviceItem> { it.isSupportedWatchLikely }.thenByDescending { it.rssi })
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -313,24 +323,42 @@ class MiBandBleManager(
         }
     }
 
-    private fun isLikelyXiaomiBand(name: String, serviceUuids: List<UUID>): Boolean {
+    fun detectWatchBrand(name: String, serviceUuids: List<UUID>): WatchBrand {
         val lower = name.lowercase(Locale.ROOT)
-        // Exclude non-Xiaomi wearables, speakers, headphones, and TVs
-        val exclusions = listOf(
-            "huawei", "honor", "galaxy", "garmin", "fitbit", "apple", "oppo", "coros",
-            "sound", "speaker", "buds", "airdots", "earbuds",
-            "headphone", "headset", "tv", "soundbar", "boom"
+        // Always exclude headphones, earbuds, speakers, and TVs (including Honor Choice Earbuds)
+        val audioAndNonWatchExclusions = listOf(
+            "sound", "speaker", "buds", "airdots", "earbuds", "earphone",
+            "headphone", "headset", "tv", "soundbar", "boom", "pod", "pencil", "keyboard", "mouse"
         )
-        if (exclusions.any { lower.contains(it) }) return false
+        if (audioAndNonWatchExclusions.any { lower.contains(it) }) return WatchBrand.OTHER
 
-        val bandHints = listOf(
+        val honorHints = listOf(
+            "honor choice watch", "honor choice", "choice watch",
+            "honor watch", "honor band", "honor-watch", "honor_watch",
+            "hihonor watch", "bot-b", "bot-", "mns-b", "haylou watch"
+        )
+        if (honorHints.any { lower.contains(it) }) return WatchBrand.HONOR
+        if (lower.contains("honor") && (lower.contains("watch") || lower.contains("band") || lower.contains("choice"))) {
+            return WatchBrand.HONOR
+        }
+        if (serviceUuids.any {
+                it == SERVICE_HONOR_FE86 || it == SERVICE_HONOR_FEEA || it == SERVICE_HONOR_3802
+            }
+        ) {
+            return WatchBrand.HONOR
+        }
+
+        val otherBrandExclusions = listOf("huawei", "galaxy", "garmin", "fitbit", "apple", "oppo", "coros")
+        if (otherBrandExclusions.any { lower.contains(it) }) return WatchBrand.OTHER
+
+        val xiaomiHints = listOf(
             "xiaomi smart band", "mi smart band", "mi band", "miband",
             "redmi band", "xiaomi watch", "redmi watch", "amazfit",
             "smart band 11", "smart band 10", "smart band 9", "smart band 8"
         )
-        if (bandHints.any { lower.contains(it) }) return true
-        if (serviceUuids.any { it == SERVICE_XIAOMI_FEE0 || it == SERVICE_XIAOMI_FE95 }) return true
-        return false
+        if (xiaomiHints.any { lower.contains(it) }) return WatchBrand.XIAOMI
+        if (serviceUuids.any { it == SERVICE_XIAOMI_FEE0 || it == SERVICE_XIAOMI_FE95 }) return WatchBrand.XIAOMI
+        return WatchBrand.OTHER
     }
 
     @SuppressLint("MissingPermission")
@@ -427,7 +455,11 @@ class MiBandBleManager(
     }
 
     @SuppressLint("MissingPermission")
-    fun activateCompanionBridge(address: String, displayName: String): Boolean {
+    fun activateCompanionBridge(
+        address: String,
+        displayName: String,
+        companionAppName: String? = null
+    ): Boolean {
         stopScan()
         disconnectInternal(logEvent = false)
         val adapter = bluetoothAdapter
@@ -436,17 +468,23 @@ class MiBandBleManager(
         } catch (_: SecurityException) {
             false
         }
+        val resolvedCompanion = companionAppName ?: if (detectWatchBrand(displayName, emptyList()) == WatchBrand.HONOR) {
+            "HONOR Health"
+        } else {
+            "Mi Fitness"
+        }
         _lastConnectionError.value = null
         connectedDeviceName = displayName
         connectedDeviceAddress = address
         _connectionState.value = BleConnectionState.CompanionBridge(
             deviceName = displayName,
             address = address,
-            isBonded = isBonded
+            isBonded = isBonded,
+            companionAppName = resolvedCompanion
         )
         onLog(
-            "Mi Fitness Bridge",
-            "Đã liên kết $displayName ($address) qua Cầu nối Mi Fitness — sẵn sàng đồng bộ Google Maps",
+            "$resolvedCompanion Bridge",
+            "Đã liên kết $displayName ($address) qua Cầu nối $resolvedCompanion — sẵn sàng đồng bộ Google Maps",
             true
         )
         return true
@@ -491,10 +529,12 @@ class MiBandBleManager(
         }
 
         _connectionState.value = BleConnectionState.Disconnected
+        val isHonor = detectWatchBrand(displayName, emptyList()) == WatchBrand.HONOR
+        val companionLabel = if (isHonor) "HONOR Health" else "Mi Fitness"
         val errorMsg = if (timedOut) {
-            "Mi Band 11 đang được Mi Fitness giữ kênh BLE mã hóa (HyperOS không cho ứng dụng thứ 3 mở GATT song song). Hãy nhấn \"Dùng Cầu nối Mi Fitness\" bên dưới để đồng bộ Google Maps ngay lập tức!"
+            "$displayName đang được $companionLabel giữ kênh BLE mã hóa. Hãy nhấn \"Cầu nối $companionLabel\" để đồng bộ chỉ đường Google Maps ngay lập tức!"
         } else {
-            "GATT trực tiếp bị từ chối (mã $statusCode) do Mi Fitness đang giữ kết nối. Nhấn \"Dùng Cầu nối Mi Fitness\" bên dưới để đồng bộ chỉ đường sang $displayName."
+            "GATT trực tiếp bị từ chối (mã $statusCode) do $companionLabel đang giữ kết nối. Nhấn \"Cầu nối $companionLabel\" để đồng bộ chỉ đường sang $displayName."
         }
         _lastConnectionError.value = errorMsg
         onLog("BLE", errorMsg, false)
@@ -635,7 +675,7 @@ class MiBandBleManager(
         onLog(
             "BLE Rung",
             if (success) {
-                if (highIntensity) "Đã kích hoạt rung mạnh trên Mi Band" else "Đã kích hoạt rung nhẹ trên Mi Band"
+                if (highIntensity) "Đã kích hoạt rung mạnh trên đồng hồ" else "Đã kích hoạt rung nhẹ trên đồng hồ"
             } else {
                 "Không thể ghi tín hiệu rung Immediate Alert"
             },

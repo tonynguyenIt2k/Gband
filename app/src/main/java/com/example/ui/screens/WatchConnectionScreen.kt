@@ -26,6 +26,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bluetooth
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Navigation
@@ -69,20 +74,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ble.MiBandSppTransport
 import com.example.ble.RpkInstallState
 import com.example.ble.XiaomiVelaProto
 import com.example.model.BleConnectionState
 import com.example.model.BleDeviceItem
+import com.example.model.WatchBrand
+import com.example.model.WatchDeviceType
 import com.example.ui.BandNavUiState
+import com.example.ui.components.HonorChoiceWatchCard
 import com.example.ui.components.MiFitnessLogGuideSheetContent
 import com.example.ui.components.WatchAppsManagerCard
+import com.example.ui.components.WatchDeviceTypeSelectorPill
 import com.example.ui.theme.BadgeBlue
 import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.CompanionBlue
@@ -98,6 +110,7 @@ import kotlin.math.roundToInt
 fun WatchConnectionScreen(
     uiState: BandNavUiState,
     onToggleScan: () -> Unit,
+    onSelectWatchDeviceType: (WatchDeviceType) -> Unit,
     onConnectDevice: (BleDeviceItem) -> Unit,
     onConnectViaMiFitnessBridge: (String, String) -> Unit,
     onDisconnectDevice: () -> Unit,
@@ -113,14 +126,19 @@ fun WatchConnectionScreen(
     onSelectExtractedMiBand: (ExtractedMiBandInfo) -> Unit,
     onResetMiFitnessLogResult: () -> Unit,
     onOpenMiFitness: () -> Unit,
+    onOpenHonorHealth: () -> Unit,
     onRequestBlePermissions: () -> Unit,
     onRequestEnableBluetooth: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onRequestPostNotificationPermission: () -> Unit
 ) {
+    val context = LocalContext.current
     var showLogGuideSheet by remember { mutableStateOf(false) }
+    var copiedSppLogs by remember { mutableStateOf(false) }
 
+    val watchType = uiState.preferences.watchDeviceType
+    val isHonorWatch = watchType == WatchDeviceType.HONOR_CHOICE_WATCH
     val conn = uiState.connectionState
     val authKey = uiState.preferences.xiaomiAuthKey
     val hasValidKey = authKey.length == 32
@@ -132,20 +150,31 @@ fun WatchConnectionScreen(
     val activeName = when (conn) {
         is BleConnectionState.Connected -> conn.deviceName
         is BleConnectionState.CompanionBridge -> conn.deviceName
-        else -> uiState.preferences.lastDeviceName ?: "Xiaomi Smart Band 11"
+        else -> uiState.preferences.lastDeviceName ?: watchType.displayNameVi
     }
 
     val installState = uiState.rpkInstallState
     val isInstallingOverlay = installState is RpkInstallState.Authenticating ||
         installState is RpkInstallState.Transferring
 
-    val nearbyDevices = remember(uiState.bondedDevices, uiState.scannedDevices, uiState.preferences.xiaomiFilterOnly) {
+    val nearbyDevices = remember(
+        uiState.bondedDevices,
+        uiState.scannedDevices,
+        uiState.preferences.xiaomiFilterOnly,
+        watchType
+    ) {
         val map = LinkedHashMap<String, BleDeviceItem>()
         uiState.bondedDevices.forEach { map[it.address] = it }
         uiState.scannedDevices.forEach { map[it.address] = it }
         val all = map.values.toList()
-        val xiaomi = all.filter { it.isXiaomiLikely }
-        if (xiaomi.isNotEmpty()) xiaomi else all
+        val supported = all.filter { it.isSupportedWatchLikely }
+        val base = if (supported.isNotEmpty()) supported else all
+        val preferredBrand = if (isHonorWatch) WatchBrand.HONOR else WatchBrand.XIAOMI
+        base.sortedWith(
+            compareByDescending<BleDeviceItem> { it.watchBrand == preferredBrand }
+                .thenByDescending { it.isSupportedWatchLikely }
+                .thenByDescending { it.isBonded }
+        )
     }
 
     Box(
@@ -201,6 +230,34 @@ fun WatchConnectionScreen(
                 }
             }
 
+            // Watch Model Selector Pill (Xiaomi Smart Band 11 vs Honor Choice Watch)
+            item {
+                WatchDeviceTypeSelectorPill(
+                    selected = watchType,
+                    onSelect = onSelectWatchDeviceType
+                )
+            }
+
+            if (isHonorWatch) {
+                item {
+                    HonorChoiceWatchCard(
+                        connectionState = conn,
+                        readiness = uiState.readiness,
+                        activeDeviceName = activeName,
+                        activeDeviceAddress = activeMac,
+                        onActivateHonorBridge = {
+                            onConnectViaMiFitnessBridge(
+                                activeName.ifBlank { "Honor Choice Watch" },
+                                activeMac?.takeIf { it.isNotBlank() } ?: "HONOR_HEALTH_BRIDGE"
+                            )
+                        },
+                        onSendTestNavToWatch = onSendTestNavToWatch,
+                        onOpenHonorHealth = onOpenHonorHealth,
+                        onOpenNotificationAccess = onOpenNotificationAccess,
+                        onRequestPostNotificationPermission = onRequestPostNotificationPermission
+                    )
+                }
+            } else {
             // 1. Primary Watch App Card (Exact G Navigation Screenshot 03-05-07 Style!)
             item {
                 val rpkInfo = uiState.bundledRpkInfo
@@ -427,6 +484,19 @@ fun WatchConnectionScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
+                                if (linkState is MiBandSppTransport.WatchNavLinkState.Disconnected) {
+                                    Text(
+                                        text = stringResource(R.string.spp_hint_hyperos_disconnected),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else if (linkState is MiBandSppTransport.WatchNavLinkState.SppReady) {
+                                    Text(
+                                        text = stringResource(R.string.spp_hint_wait_watch_handshake),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         if (!hasValidKey) {
@@ -505,9 +575,19 @@ fun WatchConnectionScreen(
                     onNeedAuthKey = { showLogGuideSheet = true }
                 )
             }
+            }
 
-            // Inline recent Vela SPP/RPK diagnostic logs (visible right after tapping Install)
-            val recentVelaLogs = uiState.syncLogs.filter { it.channel.startsWith("Vela") }.take(5)
+            // Inline recent watch sync diagnostic logs (Vela SPP for Xiaomi; HONOR Health/BLE for Honor)
+            val allRecentWatchLogs = if (isHonorWatch) {
+                uiState.syncLogs.filter {
+                    it.channel.contains("HONOR", ignoreCase = true) ||
+                        it.channel.startsWith("BLE") ||
+                        it.channel.startsWith("Google Maps")
+                }
+            } else {
+                uiState.syncLogs.filter { it.channel.startsWith("Vela") }
+            }
+            val recentVelaLogs = allRecentWatchLogs.take(8)
             if (recentVelaLogs.isNotEmpty()) {
                 item {
                     Surface(
@@ -523,20 +603,60 @@ fun WatchConnectionScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Terminal,
-                                    contentDescription = null,
-                                    tint = CompanionBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Nhật ký SPP gần nhất",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Terminal,
+                                        contentDescription = null,
+                                        tint = CompanionBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isHonorWatch) "Nhật ký Honor Choice gần nhất" else "Nhật ký SPP gần nhất",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val exportText = allRecentWatchLogs.take(15).joinToString("\n") { e ->
+                                            "${e.timestampFormatted} [${e.channel}] ${e.summary}"
+                                        }
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("BandNav SPP Logs", exportText))
+                                        copiedSppLogs = true
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.spp_logs_copied_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("copy_vela_spp_logs_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedSppLogs) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = stringResource(R.string.cd_copy_spp_logs),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(
+                                            if (copiedSppLogs) R.string.spp_logs_copied else R.string.spp_copy_logs
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
                             }
                             recentVelaLogs.forEach { entry ->
                                 Row(
@@ -570,7 +690,8 @@ fun WatchConnectionScreen(
                 }
             }
 
-            // 2. "Đồng hồ trong Mi Fitness" Card (Exact G Navigation Screenshot 03-05-07 Style!)
+            // 2. "Đồng hồ trong Mi Fitness" Card (Xiaomi Band 11 only)
+            if (!isHonorWatch) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -686,6 +807,7 @@ fun WatchConnectionScreen(
                     }
                 }
             }
+            }
 
             // 3. Nearby Watches (G Navigation "Đồng hồ ở gần" style)
             item {
@@ -734,7 +856,11 @@ fun WatchConnectionScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Chưa thấy đồng hồ nào. Hãy bật Bluetooth hoặc chọn tệp nhật ký Mi Fitness ở trên để tự động nạp Mi Band 11.",
+                            text = if (isHonorWatch) {
+                                "Chưa thấy Honor Choice Watch nào. Hãy bật Bluetooth rồi nhấn Quét, hoặc bấm Kích hoạt Cầu nối HONOR Health ở trên để đồng bộ ngay."
+                            } else {
+                                "Chưa thấy đồng hồ nào. Hãy bật Bluetooth hoặc chọn tệp nhật ký Mi Fitness ở trên để tự động nạp Mi Band 11."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -793,7 +919,7 @@ fun WatchConnectionScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${device.address}${if (device.isBonded) " • Đã ghép nối" else ""}",
+                                        text = "${device.address}${if (device.isBonded) " • Đã ghép nối" else ""}${if (device.watchBrand != WatchBrand.OTHER) " • ${device.watchBrand.badgeLabel}" else ""}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -828,7 +954,11 @@ fun WatchConnectionScreen(
                                     .height(48.dp)
                                     .testTag("connect_use_mifitness_bridge")
                             ) {
-                                Text("Cầu nối Mi Fitness", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (isHonorWatch) "Cầu nối HONOR Health" else "Cầu nối Mi Fitness",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         if (conn is BleConnectionState.Connected) {

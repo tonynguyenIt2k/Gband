@@ -18,6 +18,7 @@ import com.example.model.DeliveryMode
 import com.example.model.ManeuverType
 import com.example.model.NavigationStep
 import com.example.model.SyncLogEntry
+import com.example.model.WatchDeviceType
 import com.example.service.BandMirrorNotifier
 import com.example.service.NavigationBridgeService
 import com.example.util.MapsNotificationParser
@@ -128,6 +129,8 @@ class BandNavRepository(private val appContext: Context) {
     private var lastReverseGeocodedPoint: GeoPoint? = null
     private val pendingSppNav = AtomicReference<PendingSppNav?>(null)
     private val sppNavWorkerRunning = AtomicBoolean(false)
+    private val lastAutoSppAttemptMs = AtomicLong(0L)
+    private val userManuallyClosedNavChannel = AtomicBoolean(false)
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -686,19 +689,77 @@ class BandNavRepository(private val appContext: Context) {
     }
 
     suspend fun connectWatchNavChannel(): Boolean {
+        userManuallyClosedNavChannel.set(false)
         val prefs = preferences.value
         val targetMac = when (val c = connectionState.value) {
             is BleConnectionState.Connected -> c.address
             is BleConnectionState.CompanionBridge -> c.address
             else -> prefs.lastDeviceAddress
         }.orEmpty()
-        return velaInstaller.ensureLiveNavConnected(
+        val ok = velaInstaller.ensureLiveNavConnected(
             authKeyHex = prefs.xiaomiAuthKey,
             targetMacAddress = targetMac
         )
+        if (ok && prefs.foregroundBridgeEnabled) {
+            val watchLabel = prefs.lastDeviceName?.takeIf { it.isNotBlank() } ?: "Mi Band 11"
+            NavigationBridgeService.start(appContext, "Kênh SPP BandNav 11 sẵn sàng → $watchLabel")
+        }
+        return ok
+    }
+
+    /**
+     * Automatically opens the persistent Vela-v5 SPP navigation channel when the user already has
+     * a valid saved AuthKey + watch MAC and Bluetooth is ready (so BandNav 11 on the wrist links
+     * immediately without requiring a manual button tap after reopening the phone app).
+     */
+    fun autoConnectWatchNavIfReady() {
+        if (userManuallyClosedNavChannel.get()) return
+        val prefs = preferences.value
+        if (prefs.watchDeviceType != WatchDeviceType.XIAOMI_BAND_11) return
+        val linkState = watchNavLinkState.value
+        if (linkState !is MiBandSppTransport.WatchNavLinkState.Disconnected) return
+        val install = rpkInstallState.value
+        if (install is RpkInstallState.Authenticating || install is RpkInstallState.Transferring) return
+        if (!bleManager.isBluetoothEnabled() || !bleManager.hasConnectPermission()) return
+
+        if (prefs.deliveryMode == DeliveryMode.MI_FITNESS_MIRROR) return
+        val targetMac = when (val c = connectionState.value) {
+            is BleConnectionState.Connected -> c.address
+            is BleConnectionState.CompanionBridge -> c.address
+            else -> prefs.lastDeviceAddress
+        }.orEmpty()
+        if (targetMac.isBlank() || !velaInstaller.isValidAuthKey(prefs.xiaomiAuthKey)) return
+
+        val now = System.currentTimeMillis()
+        val prev = lastAutoSppAttemptMs.get()
+        if (now - prev < 15_000L) return
+        if (!lastAutoSppAttemptMs.compareAndSet(prev, now)) return
+
+        scope.launch(Dispatchers.IO) {
+            connectWatchNavChannel()
+        }
+    }
+
+    fun selectWatchDeviceType(type: WatchDeviceType) {
+        scope.launch {
+            preferencesRepository.setWatchDeviceType(type)
+            if (type == WatchDeviceType.HONOR_CHOICE_WATCH) {
+                pendingSppNav.set(null)
+                velaInstaller.closeNavigationSession()
+                appendLog(
+                    "HONOR Health",
+                    "Đã chuyển sang chế độ Honor Choice Watch (Cầu nối HONOR Health + BLE)",
+                    true
+                )
+            } else {
+                userManuallyClosedNavChannel.set(false)
+                autoConnectWatchNavIfReady()
+            }
+        }
     }
 
     fun disconnectWatchNavChannel() {
+        userManuallyClosedNavChannel.set(true)
         pendingSppNav.set(null)
         velaInstaller.closeNavigationSession()
     }
@@ -728,12 +789,22 @@ class BandNavRepository(private val appContext: Context) {
         prefs: BandNavPreferences,
         importantTurnBanner: Boolean = true
     ) {
-        val (title, body) = MapsNotificationParser.formatForBand(
-            step = step,
-            stripDiacritics = prefs.stripDiacritics
-        )
+        val isHonorWatch = prefs.watchDeviceType == WatchDeviceType.HONOR_CHOICE_WATCH ||
+            (connectionState.value as? BleConnectionState.CompanionBridge)?.companionAppName == "HONOR Health"
 
-        // Render live bitmap frame + compact BandNav JSON payload for Vela QuickApp (.rpk)
+        val (title, body) = if (isHonorWatch) {
+            MapsNotificationParser.formatForHonorWatch(
+                step = step,
+                stripDiacritics = prefs.stripDiacritics
+            )
+        } else {
+            MapsNotificationParser.formatForBand(
+                step = step,
+                stripDiacritics = prefs.stripDiacritics
+            )
+        }
+
+        // Render live bitmap frame + compact BandNav JSON payload
         val frame = BandMapFrameRenderer.renderFrame(
             step = step,
             config = prefs.interfaceConfig,
@@ -746,6 +817,42 @@ class BandNavRepository(private val appContext: Context) {
         val shouldVibrateStrong = prefs.vibrateOnTurn &&
             vibThreshold > 0 &&
             (step.vibrationPulses > 0 || step.distanceMeters == null || step.distanceMeters <= vibThreshold)
+
+        // Honor Choice Watch path: HONOR Health burst notification bridge + optional standard BLE GATT
+        if (isHonorWatch) {
+            var bleSent = false
+            if (connectionState.value is BleConnectionState.Connected) {
+                bleSent = bleManager.sendDirectNavigationAlert(title, body.replace("\n", " • "), shouldVibrateStrong)
+            }
+            if (prefs.deliveryMode != DeliveryMode.BLE_DIRECT_ONLY) {
+                if (importantTurnBanner || step.isTestPayload) {
+                    val sent = mirrorNotifier.postMirrorNavigationNotification(
+                        title = title,
+                        body = body,
+                        honorBurstMode = true
+                    )
+                    appendLog(
+                        "HONOR Health",
+                        if (sent) {
+                            "Đã đẩy sang Honor Choice Watch: $title"
+                        } else {
+                            "Thiếu quyền gửi thông báo (POST_NOTIFICATIONS) để đồng bộ qua HONOR Health"
+                        },
+                        sent
+                    )
+                }
+            } else if (!bleSent) {
+                appendLog(
+                    "BLE GATT",
+                    "Honor Choice Watch không mở đặc tính ANS 0x2A46 — hãy dùng chế độ Tự động hoặc Cầu nối HONOR Health",
+                    false
+                )
+            }
+            if (prefs.foregroundBridgeEnabled) {
+                NavigationBridgeService.updateIfRunning(appContext, "$title • ${body.replace("\n", " • ")}")
+            }
+            return
+        }
 
         val targetMac = when (val c = connectionState.value) {
             is BleConnectionState.Connected -> c.address
@@ -875,32 +982,62 @@ class BandNavRepository(private val appContext: Context) {
 
     fun connectToDevice(device: BleDeviceItem) {
         val prefs = preferences.value
+        scope.launch {
+            preferencesRepository.saveLastDevice(device.name, device.address)
+            if (device.isHonorLikely && prefs.watchDeviceType != WatchDeviceType.HONOR_CHOICE_WATCH) {
+                preferencesRepository.setWatchDeviceType(WatchDeviceType.HONOR_CHOICE_WATCH)
+                velaInstaller.closeNavigationSession()
+            } else if (device.isXiaomiLikely && prefs.watchDeviceType != WatchDeviceType.XIAOMI_BAND_11) {
+                preferencesRepository.setWatchDeviceType(WatchDeviceType.XIAOMI_BAND_11)
+            }
+        }
         val initiated = bleManager.connect(
             address = device.address,
             displayName = device.name,
             autoReconnect = prefs.autoReconnect
         )
-        if (initiated) {
-            scope.launch {
-                preferencesRepository.saveLastDevice(device.name, device.address)
-            }
-            if (prefs.foregroundBridgeEnabled) {
-                NavigationBridgeService.start(appContext, "Đang kết nối ${device.name}…")
-            }
+        if (initiated && prefs.foregroundBridgeEnabled) {
+            NavigationBridgeService.start(appContext, "Đang kết nối ${device.name}…")
         }
     }
 
     fun connectViaMiFitnessBridge(deviceName: String, address: String) {
         val prefs = preferences.value
-        bleManager.activateCompanionBridge(address, deviceName)
+        val companionName = if (prefs.watchDeviceType == WatchDeviceType.HONOR_CHOICE_WATCH ||
+            bleManager.detectWatchBrand(deviceName, emptyList()) == com.example.model.WatchBrand.HONOR
+        ) {
+            "HONOR Health"
+        } else {
+            "Mi Fitness"
+        }
+        connectViaCompanionBridge(deviceName, address, companionName)
+    }
+
+    fun connectViaCompanionBridge(
+        deviceName: String,
+        address: String,
+        companionAppName: String
+    ) {
+        val prefs = preferences.value
+        val resolvedName = deviceName.ifBlank {
+            if (companionAppName == "HONOR Health") "Honor Choice Watch" else "Xiaomi Smart Band 11"
+        }
+        val resolvedAddr = address.ifBlank {
+            if (companionAppName == "HONOR Health") "HONOR_HEALTH_BRIDGE" else "MI_FITNESS_BRIDGE"
+        }
+        bleManager.activateCompanionBridge(resolvedAddr, resolvedName, companionAppName)
         scope.launch {
-            preferencesRepository.saveLastDevice(deviceName, address)
+            preferencesRepository.saveLastDevice(resolvedName, resolvedAddr)
+            if (companionAppName == "HONOR Health") {
+                preferencesRepository.setWatchDeviceType(WatchDeviceType.HONOR_CHOICE_WATCH)
+                velaInstaller.closeNavigationSession()
+            }
             if (prefs.deliveryMode == DeliveryMode.BLE_DIRECT_ONLY) {
                 preferencesRepository.setDeliveryMode(DeliveryMode.AUTO_HYBRID)
             }
         }
         if (prefs.foregroundBridgeEnabled) {
-            NavigationBridgeService.start(appContext, "Cầu nối Mi Fitness → $deviceName")
+            NavigationBridgeService.start(appContext, "Cầu nối $companionAppName → $resolvedName")
         }
     }
 

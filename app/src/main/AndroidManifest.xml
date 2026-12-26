@@ -33,12 +33,14 @@
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
 
-    <!-- Scoped package visibility for Google Maps and Xiaomi companion apps -->
+    <!-- Scoped package visibility for Google Maps, Xiaomi, and Honor companion apps -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.xiaomi.wearable" />
         <package android:name="com.mi.health" />
         <package android:name="com.xiaomi.hm.health" />
+        <package android:name="com.hihonor.health" />
+        <package android:name="com.honor.health" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="google.navigation" />

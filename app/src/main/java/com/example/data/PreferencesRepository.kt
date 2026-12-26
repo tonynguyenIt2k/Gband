@@ -20,6 +20,7 @@ import com.example.model.MapQualityZoom
 import com.example.model.MapThemeStyle
 import com.example.model.SpeedDisplayOption
 import com.example.model.VibrationDistanceOption
+import com.example.model.WatchDeviceType
 import com.example.map.GeoPoint
 import com.example.map.PlaceSearchResult
 import com.example.model.WristOrientation
@@ -63,9 +64,10 @@ class PreferencesRepository(private val context: Context) {
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
 
-        // Xiaomi Vela QuickApp bridge keys
+        // Xiaomi Vela QuickApp & Watch Model keys
         val XIAOMI_AUTH_KEY = stringPreferencesKey("xiaomi_auth_key")
         val BAND_SCREEN_PROFILE = stringPreferencesKey("band_screen_profile")
+        val WATCH_DEVICE_TYPE = stringPreferencesKey("watch_device_type")
     }
 
     val preferencesFlow: Flow<BandNavPreferences> = context.bandNavDataStore.data.map { prefs ->
@@ -104,6 +106,8 @@ class PreferencesRepository(private val context: Context) {
 
         val screenProfile = BandScreenProfile.entries.firstOrNull { it.name == prefs[Keys.BAND_SCREEN_PROFILE] }
             ?: BandScreenProfile.BAND_11
+        val watchDeviceType = WatchDeviceType.entries.firstOrNull { it.name == prefs[Keys.WATCH_DEVICE_TYPE] }
+            ?: WatchDeviceType.XIAOMI_BAND_11
 
         BandNavPreferences(
             deliveryMode = deliveryMode,
@@ -124,7 +128,8 @@ class PreferencesRepository(private val context: Context) {
                 ?: BandNavPreferences.DEFAULT_GITHUB_REPO,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             xiaomiAuthKey = prefs[Keys.XIAOMI_AUTH_KEY].orEmpty(),
-            bandScreenProfile = screenProfile
+            bandScreenProfile = screenProfile,
+            watchDeviceType = watchDeviceType
         )
     }
 
@@ -256,6 +261,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setBandScreenProfile(profile: BandScreenProfile) {
         context.bandNavDataStore.edit { it[Keys.BAND_SCREEN_PROFILE] = profile.name }
+    }
+
+    suspend fun setWatchDeviceType(type: WatchDeviceType) {
+        context.bandNavDataStore.edit {
+            it[Keys.WATCH_DEVICE_TYPE] = type.name
+            if (type == WatchDeviceType.HONOR_CHOICE_WATCH) {
+                it[Keys.BAND_SCREEN_PROFILE] = BandScreenProfile.HONOR_CHOICE_WATCH.name
+            } else if (it[Keys.BAND_SCREEN_PROFILE] == BandScreenProfile.HONOR_CHOICE_WATCH.name) {
+                it[Keys.BAND_SCREEN_PROFILE] = BandScreenProfile.BAND_11.name
+            }
+        }
     }
 
     suspend fun setGitHubRepoSlug(slug: String) {

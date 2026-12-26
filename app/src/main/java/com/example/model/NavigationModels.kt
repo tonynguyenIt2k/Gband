@@ -67,9 +67,36 @@ enum class MapThemeStyle(val labelVi: String) {
     LIGHT("Bản đồ sáng")
 }
 
+enum class WatchDeviceType(
+    val displayNameVi: String,
+    val shortLabelVi: String,
+    val companionAppName: String,
+    val supportsVelaRpk: Boolean
+) {
+    XIAOMI_BAND_11(
+        displayNameVi = "Xiaomi Smart Band 11",
+        shortLabelVi = "Mi Band 11",
+        companionAppName = "Mi Fitness",
+        supportsVelaRpk = true
+    ),
+    HONOR_CHOICE_WATCH(
+        displayNameVi = "Honor Choice Watch",
+        shortLabelVi = "Honor Choice",
+        companionAppName = "HONOR Health",
+        supportsVelaRpk = false
+    )
+}
+
+enum class WatchBrand(val badgeLabel: String) {
+    XIAOMI("Xiaomi"),
+    HONOR("Honor"),
+    OTHER("BLE")
+}
+
 enum class BandScreenProfile(val labelVi: String, val widthPx: Int, val heightPx: Int) {
     BAND_11("Band 11 • 212×520", 212, 520),
-    BAND_9_10("Band 9/10 • 192×490", 192, 490)
+    BAND_9_10("Band 9/10 • 192×490", 192, 490),
+    HONOR_CHOICE_WATCH("Honor Choice • 410×502", 410, 502)
 }
 
 enum class MapQualityZoom(val labelVi: String, val zoomScale: Float) {
@@ -134,8 +161,15 @@ data class BleDeviceItem(
     val rssi: Int,
     val isXiaomiLikely: Boolean,
     val isBonded: Boolean,
-    val lastSeenMs: Long = System.currentTimeMillis()
-)
+    val lastSeenMs: Long = System.currentTimeMillis(),
+    val watchBrand: WatchBrand = if (isXiaomiLikely) WatchBrand.XIAOMI else WatchBrand.OTHER
+) {
+    val isHonorLikely: Boolean
+        get() = watchBrand == WatchBrand.HONOR
+
+    val isSupportedWatchLikely: Boolean
+        get() = isXiaomiLikely || isHonorLikely
+}
 
 sealed interface BleConnectionState {
     data object Disconnected : BleConnectionState
@@ -158,7 +192,8 @@ sealed interface BleConnectionState {
     data class CompanionBridge(
         val deviceName: String,
         val address: String,
-        val isBonded: Boolean = true
+        val isBonded: Boolean = true,
+        val companionAppName: String = "Mi Fitness"
     ) : BleConnectionState
 }
 
@@ -187,7 +222,8 @@ data class BandNavPreferences(
     val githubRepoSlug: String = DEFAULT_GITHUB_REPO,
     val autoCheckUpdates: Boolean = true,
     val xiaomiAuthKey: String = "",
-    val bandScreenProfile: BandScreenProfile = BandScreenProfile.BAND_11
+    val bandScreenProfile: BandScreenProfile = BandScreenProfile.BAND_11,
+    val watchDeviceType: WatchDeviceType = WatchDeviceType.XIAOMI_BAND_11
 ) {
     companion object {
         const val DEFAULT_GITHUB_REPO = "tonynguyenIt2k/Gband"

@@ -45,6 +45,7 @@ object XiaomiVelaProto {
     const val PACKET_TYPE_INTERCONNECT_LEGACY = 18 // Vela Interconnect / ThirdPartyApp alternate (container field 20)
     const val PACKET_TYPE_THIRDPARTY_APP = 20
     const val PACKET_TYPE_MASS_V2 = 22 // Vela-v5 / Band 9+ Mass Data Upload (container field 24)
+    const val PACKET_TYPE_INTERCONNECTION_25 = 25 // Vela-v5 Interconnection / QAIC (container field 27)
     const val PACKET_TYPE_INTERCONNECT = 26 // Vela-v5 MIS / QuickApp Interconnect (container field 28)
 
     const val NOTIFY_ID_ADD = 0     // WearPacket { type=7, id=0, notification(9) { notifyData(1) } }
@@ -597,27 +598,28 @@ object XiaomiVelaProto {
             return DecryptedPacketResult(altPt, true, DataCipherMode.AES_CTR_KEY_AS_IV, 0, altHdr.first, altHdr.second)
         }
 
-        // Pass 4: Non-WearPacket channel payloads (e.g. Channel 8 Lyra / raw JSON / interconnect proto)
+        // Pass 4: Non-WearPacket channel payloads (e.g. Channel 8 Lyra / QAIC binary header / raw JSON / interconnect proto)
         // when we already locked the session's verified AES-CTR cipher mode.
         if (lockedMode != null && !lockedMode.isCcm) {
-            val countersForLocked = when (lockedMode) {
-                DataCipherMode.AES_CTR_KEY_AS_IV,
-                DataCipherMode.AES_CTR_NONCE_ZERO,
-                DataCipherMode.AES_CTR_NONCE_BE1 -> listOf(0)
-                else -> candidateCounters.toList()
-            }
+            val isStatelessCtr = lockedMode == DataCipherMode.AES_CTR_KEY_AS_IV ||
+                lockedMode == DataCipherMode.AES_CTR_NONCE_ZERO ||
+                lockedMode == DataCipherMode.AES_CTR_NONCE_BE1
+            val countersForLocked = if (isStatelessCtr) listOf(0) else candidateCounters.toList()
             for (ctr in countersForLocked) {
                 val iv = buildCtrIv16(lockedMode, sessionKeys.decKey, sessionKeys.decNonce, ctr)
                 val pt = aes128CtrTransform(sessionKeys.decKey, iv, rawPayload)
                 val utf8 = pt.toString(Charsets.UTF_8)
                 val trimmed = utf8.trim()
+                val looseFields = decodeProtoFields(pt)
+                val looseType = looseFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt()?.takeIf { it in 1..255 }
+                val looseId = looseFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()?.takeIf { it in 0..512 }
                 val looksStructured = (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
                     utf8.contains("com.aistudio") ||
                     utf8.contains("bandnav") ||
                     utf8.contains("\"hello\"") ||
                     decodeProtoFieldsStrict(pt) != null
-                if (looksStructured) {
-                    return DecryptedPacketResult(pt, true, lockedMode, ctr, null, null)
+                if (looksStructured || isStatelessCtr) {
+                    return DecryptedPacketResult(pt, true, lockedMode, ctr, looseType, looseId)
                 }
             }
         }
@@ -883,14 +885,18 @@ object XiaomiVelaProto {
         val idField = fields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 } ?: return null
         val pktType = typeField.varintValue.toInt()
         val pktId = idField.varintValue.toInt()
-        if (pktType !in 1..64 || pktId !in 0..255) return null
+        if (pktType !in 1..128 || pktId !in 0..512) return null
         // Extra safety: if there is a 3rd length-delimited field, verify it isn't random garbage
         val container = fields.firstOrNull { it.fieldNumber == pktType + 2 && it.wireType == 2 }
         if (container != null && container.bytesValue.isNotEmpty()) {
-            if (decodeProtoFieldsStrict(container.bytesValue) == null) return null
+            val utf8 = container.bytesValue.toString(Charsets.UTF_8)
+            val looksValidSub = decodeProtoFieldsStrict(container.bytesValue) != null ||
+                utf8.contains("bandnav", ignoreCase = true) ||
+                utf8.contains("{")
+            if (!looksValidSub) return null
         } else if (fields.size > 2) {
-            // Every additional field number in a WearPacket must be a plausible field tag (< 100)
-            if (fields.any { it.fieldNumber > 100 }) return null
+            // Every additional field number in a WearPacket must be a plausible field tag (< 140)
+            if (fields.any { it.fieldNumber > 140 }) return null
         }
         return pktType to pktId
     }
@@ -1288,6 +1294,25 @@ object XiaomiVelaProto {
             if (shaBytes.isNotEmpty()) encodeBytesField(3, shaBytes) else ByteArray(0)
     }
 
+    /**
+     * Builds a Vela-v5 Interconnection (`WearPacket { type=25, id=1, container(27) }`) message
+     * addressed to an installed QuickApp package (observed in MiWear/Vela interconnection schemas).
+     */
+    fun buildInterconnection25MessagePacket(
+        packageId: String,
+        payloadBytes: ByteArray,
+        shaBytes: ByteArray = ByteArray(0)
+    ): ByteArray {
+        val appMsg = encodeStringField(1, packageId.ifBlank { "com.aistudio.bandnav.mxbvkp" }) +
+            encodeBytesField(2, payloadBytes) +
+            if (shaBytes.isNotEmpty()) encodeBytesField(3, shaBytes) else ByteArray(0)
+        val container = encodeBytesField(1, appMsg)
+        val containerFieldNum = PACKET_TYPE_INTERCONNECTION_25 + 2 // 27
+        return encodeVarintField(1, PACKET_TYPE_INTERCONNECTION_25.toLong()) +
+            encodeVarintField(2, 1L) +
+            encodeBytesField(containerFieldNum, container)
+    }
+
     data class WatchPackageQuery(
         val l2Channel: Byte,
         val packetType: Int?,
@@ -1367,14 +1392,18 @@ object XiaomiVelaProto {
         val payloadFieldNum: Int,
         val observedPackageId: String?,
         val preservedFields: List<ProtoField> = emptyList(),
-        val isRawJsonChannel: Boolean = false
+        val isRawJsonChannel: Boolean = false,
+        val binaryPrefix: ByteArray = ByteArray(0)
     ) {
-        fun describe(): String = if (isRawJsonChannel) {
-            "rawJson(ch=${l2Channel.toInt() and 0xFF})"
-        } else {
-            "ch=${l2Channel.toInt() and 0xFF},type=$packetType,id=$packetId,f$outerFieldNum" +
-                (innerWrapperFieldNum?.let { "->f$it" } ?: "") +
-                "(pkg=f${packageFieldNum ?: "-"},data=f$payloadFieldNum)"
+        fun describe(): String = when {
+            isRawJsonChannel && binaryPrefix.isNotEmpty() ->
+                "binJson(ch=${l2Channel.toInt() and 0xFF},hdr=${binaryPrefix.size}B)"
+            isRawJsonChannel ->
+                "rawJson(ch=${l2Channel.toInt() and 0xFF})"
+            else ->
+                "ch=${l2Channel.toInt() and 0xFF},type=$packetType,id=$packetId,f$outerFieldNum" +
+                    (innerWrapperFieldNum?.let { "->f$it" } ?: "") +
+                    "(pkg=f${packageFieldNum ?: "-"},data=f$payloadFieldNum)"
         }
     }
 
@@ -1417,79 +1446,109 @@ object XiaomiVelaProto {
         }
 
         // Case 2: Standard WearPacket protobuf carrying nested packageId + JSON payload
-        val topFields = decodeProtoFieldsStrict(decryptedPayload) ?: return null
-        val pktType = topFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
-        val pktId = topFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt() ?: return null
+        val topFields = decodeProtoFieldsStrict(decryptedPayload)
+        val pktType = topFields?.firstOrNull { it.fieldNumber == 1 && it.wireType == 0 }?.varintValue?.toInt()
+        val pktId = topFields?.firstOrNull { it.fieldNumber == 2 && it.wireType == 0 }?.varintValue?.toInt()
 
-        fun looksLikeInterconnectJson(bytes: ByteArray): String? {
-            if (bytes.size < 8) return null
-            val text = bytes.toString(Charsets.UTF_8).trim()
-            if (text.startsWith("{") && text.endsWith("}") &&
-                (text.contains("\"bandnav11\"") || text.contains("\"hello\"") || text.contains("\"ack\"") || text.contains("\"nav_"))
-            ) {
-                return text
-            }
-            return null
-        }
-
-        fun looksLikePackageName(bytes: ByteArray): String? {
-            if (bytes.size !in 6..96) return null
-            val text = bytes.toString(Charsets.UTF_8).trim()
-            return if (text.contains('.') && text.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }) text else null
-        }
-
-        fun scanLeafFields(
-            outerFieldNum: Int,
-            innerFieldNum: Int?,
-            fields: List<ProtoField>
-        ): IncomingInterconnectMessage? {
-            var jsonHit: Pair<Int, String>? = null
-            var pkgHit: Pair<Int, String>? = null
-            val extras = mutableListOf<ProtoField>()
-            for (f in fields) {
-                if (f.wireType == 2) {
-                    val maybeJson = looksLikeInterconnectJson(f.bytesValue)
-                    if (maybeJson != null && jsonHit == null) {
-                        jsonHit = f.fieldNumber to maybeJson
-                        continue
-                    }
-                    val maybePkg = looksLikePackageName(f.bytesValue)
-                    if (maybePkg != null && pkgHit == null) {
-                        pkgHit = f.fieldNumber to maybePkg
-                        continue
-                    }
+        if (topFields != null && pktType != null && pktId != null) {
+            fun looksLikeInterconnectJson(bytes: ByteArray): String? {
+                if (bytes.size < 8) return null
+                val text = bytes.toString(Charsets.UTF_8).trim()
+                if (text.startsWith("{") && text.endsWith("}") &&
+                    (text.contains("\"bandnav11\"") || text.contains("\"hello\"") || text.contains("\"ack\"") || text.contains("\"nav_"))
+                ) {
+                    return text
                 }
-                extras += f
+                return null
             }
-            val (payloadFieldNum, jsonText) = jsonHit ?: return null
-            return IncomingInterconnectMessage(
-                jsonText = jsonText,
-                packageId = pkgHit?.second,
-                envelope = LearnedInterconnectEnvelope(
-                    l2Channel = l2Channel,
-                    packetType = pktType,
-                    packetId = pktId,
-                    outerFieldNum = outerFieldNum,
-                    innerWrapperFieldNum = innerFieldNum,
-                    packageFieldNum = pkgHit?.first,
-                    payloadFieldNum = payloadFieldNum,
-                    observedPackageId = pkgHit?.second,
-                    preservedFields = extras
+
+            fun looksLikePackageName(bytes: ByteArray): String? {
+                if (bytes.size !in 6..96) return null
+                val text = bytes.toString(Charsets.UTF_8).trim()
+                return if (text.contains('.') && text.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }) text else null
+            }
+
+            fun scanLeafFields(
+                outerFieldNum: Int,
+                innerFieldNum: Int?,
+                fields: List<ProtoField>
+            ): IncomingInterconnectMessage? {
+                var jsonHit: Pair<Int, String>? = null
+                var pkgHit: Pair<Int, String>? = null
+                val extras = mutableListOf<ProtoField>()
+                for (f in fields) {
+                    if (f.wireType == 2) {
+                        val maybeJson = looksLikeInterconnectJson(f.bytesValue)
+                        if (maybeJson != null && jsonHit == null) {
+                            jsonHit = f.fieldNumber to maybeJson
+                            continue
+                        }
+                        val maybePkg = looksLikePackageName(f.bytesValue)
+                        if (maybePkg != null && pkgHit == null) {
+                            pkgHit = f.fieldNumber to maybePkg
+                            continue
+                        }
+                    }
+                    extras += f
+                }
+                val (payloadFieldNum, jsonText) = jsonHit ?: return null
+                return IncomingInterconnectMessage(
+                    jsonText = jsonText,
+                    packageId = pkgHit?.second,
+                    envelope = LearnedInterconnectEnvelope(
+                        l2Channel = l2Channel,
+                        packetType = pktType,
+                        packetId = pktId,
+                        outerFieldNum = outerFieldNum,
+                        innerWrapperFieldNum = innerFieldNum,
+                        packageFieldNum = pkgHit?.first,
+                        payloadFieldNum = payloadFieldNum,
+                        observedPackageId = pkgHit?.second,
+                        preservedFields = extras
+                    )
                 )
-            )
+            }
+
+            for (outer in topFields) {
+                if (outer.wireType != 2 || outer.bytesValue.isEmpty()) continue
+                val level1 = decodeProtoFields(outer.bytesValue)
+                if (level1.isEmpty()) continue
+                scanLeafFields(outer.fieldNumber, null, level1)?.let { return it }
+
+                for (inner in level1) {
+                    if (inner.wireType != 2 || inner.bytesValue.isEmpty()) continue
+                    val level2 = decodeProtoFields(inner.bytesValue)
+                    if (level2.isEmpty()) continue
+                    scanLeafFields(outer.fieldNumber, inner.fieldNumber, level2)?.let { return it }
+                }
+            }
         }
 
-        for (outer in topFields) {
-            if (outer.wireType != 2 || outer.bytesValue.isEmpty()) continue
-            val level1 = decodeProtoFields(outer.bytesValue)
-            if (level1.isEmpty()) continue
-            scanLeafFields(outer.fieldNumber, null, level1)?.let { return it }
-
-            for (inner in level1) {
-                if (inner.wireType != 2 || inner.bytesValue.isEmpty()) continue
-                val level2 = decodeProtoFields(inner.bytesValue)
-                if (level2.isEmpty()) continue
-                scanLeafFields(outer.fieldNumber, inner.fieldNumber, level2)?.let { return it }
+        // Case 3: Custom binary-prefixed JSON on a non-WearPacket / QAIC channel
+        val openBraceIdx = decryptedPayload.indexOf('{'.code.toByte())
+        val closeBraceIdx = decryptedPayload.lastIndexOf('}'.code.toByte())
+        if (openBraceIdx in 1 until closeBraceIdx) {
+            val embeddedJson = decryptedPayload.copyOfRange(openBraceIdx, closeBraceIdx + 1).toString(Charsets.UTF_8).trim()
+            if (embeddedJson.contains("\"hello\"") || embeddedJson.contains("\"bandnav11\"") || embeddedJson.contains("\"nav_")) {
+                val prefix = decryptedPayload.copyOfRange(0, openBraceIdx)
+                val prefixStr = prefix.toString(Charsets.UTF_8)
+                val pkgMatch = Regex("com\\.[a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+").find(prefixStr)?.value
+                return IncomingInterconnectMessage(
+                    jsonText = embeddedJson,
+                    packageId = pkgMatch,
+                    envelope = LearnedInterconnectEnvelope(
+                        l2Channel = l2Channel,
+                        packetType = -1,
+                        packetId = -1,
+                        outerFieldNum = 0,
+                        innerWrapperFieldNum = null,
+                        packageFieldNum = null,
+                        payloadFieldNum = 0,
+                        observedPackageId = pkgMatch,
+                        isRawJsonChannel = true,
+                        binaryPrefix = prefix
+                    )
+                )
             }
         }
         return null
@@ -1505,7 +1564,7 @@ object XiaomiVelaProto {
         payloadBytes: ByteArray
     ): Pair<Byte, ByteArray> {
         if (template.isRawJsonChannel) {
-            return template.l2Channel to payloadBytes
+            return template.l2Channel to (template.binaryPrefix + payloadBytes)
         }
         val leafOut = ByteArrayOutputStream()
         val resolvedPkg = template.observedPackageId?.takeIf { it.isNotBlank() }

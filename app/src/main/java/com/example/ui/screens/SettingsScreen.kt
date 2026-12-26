@@ -76,6 +76,7 @@ fun SettingsScreen(
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleForegroundBridge: (Boolean) -> Unit,
     onOpenMiFitness: () -> Unit,
+    onOpenHonorHealth: () -> Unit,
     onClearLogs: () -> Unit,
     onSaveGitHubRepo: (String) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
@@ -487,7 +488,8 @@ fun SettingsScreen(
                     }
                 }
 
-                // Mi Fitness HyperOS Setup Tip Card
+                // Companion App Setup Tip Card (adapts to Xiaomi Mi Fitness vs Honor HONOR Health)
+                val isHonorWatch = prefs.watchDeviceType == com.example.model.WatchDeviceType.HONOR_CHOICE_WATCH
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
@@ -508,24 +510,32 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                             Text(
-                                text = stringResource(R.string.settings_mi_fitness_tip_title),
+                                text = stringResource(
+                                    if (isHonorWatch) R.string.settings_honor_tip_title else R.string.settings_mi_fitness_tip_title
+                                ),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Text(
-                            text = stringResource(R.string.settings_mi_fitness_tip_body),
+                            text = stringResource(
+                                if (isHonorWatch) R.string.settings_honor_tip_body else R.string.settings_mi_fitness_tip_body
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         FilledTonalButton(
-                            onClick = onOpenMiFitness,
+                            onClick = if (isHonorWatch) onOpenHonorHealth else onOpenMiFitness,
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("open_mi_fitness_button"),
+                                .testTag(if (isHonorWatch) "open_honor_health_button" else "open_mi_fitness_button"),
                             shape = RoundedCornerShape(50)
                         ) {
-                            Text(stringResource(R.string.settings_open_mi_fitness))
+                            Text(
+                                stringResource(
+                                    if (isHonorWatch) R.string.honor_open_health_cta else R.string.settings_open_mi_fitness
+                                )
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,

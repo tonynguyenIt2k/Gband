@@ -240,8 +240,8 @@ class XiaomiVelaProtoTest {
         assertTrue("META-INF/CERT missing", entries.containsKey("META-INF/CERT"))
 
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        assertTrue("manifest.json must have versionCode 12", manifestText.contains("\"versionCode\": 12") || manifestText.contains("\"versionCode\":12"))
-        assertTrue("manifest.json must have versionName 1.4.5", manifestText.contains("\"1.4.5\""))
+        assertTrue("manifest.json must have versionCode 13", manifestText.contains("\"versionCode\": 13") || manifestText.contains("\"versionCode\":13"))
+        assertTrue("manifest.json must have versionName 1.5.0", manifestText.contains("\"1.5.0\""))
         assertTrue("manifest.json must not declare system.app", !manifestText.contains("system.app"))
         assertTrue("manifest.json must not declare system.brightness", !manifestText.contains("system.brightness"))
 
@@ -249,7 +249,8 @@ class XiaomiVelaProtoTest {
         assertTrue("index.js must not import undeclared system.app", !indexJsText.contains("system.app"))
         assertTrue("index.js must not use unsupported padStart", !indexJsText.contains("padStart"))
         assertTrue("index.js must not call ES2019 translateStyle", !indexJsText.contains("\$translateStyle\$"))
-        assertTrue("index.js must render blue turn route", indexJsText.contains("#2563eb"))
+        assertTrue("index.js must render Google Maps green card", indexJsText.contains("#0f5338"))
+        assertTrue("index.js must render blue turn route", indexJsText.contains("#4285f4"))
 
         // Verify whole-file RPK Sig Block 42 marker is present
         val rawLatin = String(bytes, Charsets.ISO_8859_1)
@@ -266,8 +267,8 @@ class XiaomiVelaProtoTest {
         val info = XiaomiVelaProto.extractRpkManifestInfo(rpkFile!!.readBytes())
         assertEquals("com.aistudio.bandnav.mxbvkp", info.packageId)
         assertEquals("BandNav 11", info.name)
-        assertEquals("1.4.5", info.versionName)
-        assertEquals(12, info.versionCode)
+        assertEquals("1.5.0", info.versionName)
+        assertEquals(13, info.versionCode)
     }
 
     @Test
@@ -342,7 +343,7 @@ class XiaomiVelaProtoTest {
 
         val manifestText = File(projectDir!!, "manifest.json").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("\"com.aistudio.bandnav.mxbvkp\""))
-        assertTrue(manifestText.contains("\"1.4.5\""))
+        assertTrue(manifestText.contains("\"1.5.0\""))
         assertTrue(manifestText.contains("\"system.interconnect\""))
         assertTrue(manifestText.contains("\"system.vibrator\""))
         assertTrue("manifest.json must not declare invalid system.app feature", !manifestText.contains("system.app"))
@@ -353,8 +354,8 @@ class XiaomiVelaProtoTest {
         assertTrue("index.ux must NOT use ES2017 padStart (crashes JerryScript oninit)", !indexUxText.contains("padStart"))
         assertTrue("index.ux must avoid brittle position: absolute", !indexUxText.contains("position: absolute"))
         assertTrue("index.ux must avoid rgba() on compact Vela LVGL", !indexUxText.contains("rgba("))
-        assertTrue("Watch HUD must render dark AMOLED map road backdrop", indexUxText.contains("#4b505b"))
-        assertTrue("Watch HUD must render vivid blue route corridor", indexUxText.contains("#2563eb"))
+        assertTrue("Watch HUD must render Google Maps dark green turn banner", indexUxText.contains("#0f5338"))
+        assertTrue("Watch HUD must render vivid blue route corridor", indexUxText.contains("#4285f4"))
         assertTrue("Watch HUD must render red-ring speed badge", indexUxText.contains("#dc2626"))
         assertTrue("Watch HUD must accept both m and maneuver JSON keys", indexUxText.contains("p.m || p.maneuver"))
 
@@ -497,5 +498,67 @@ class XiaomiVelaProtoTest {
         )
         assertTrue("Locked AES-CTR must decrypt Channel 8 Lyra JSON payload", dec.verified)
         assertEquals("""{"type":"hello","v":"1.4.5"}""", dec.plaintext.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun decryptsBinaryPrefixedQaicPayloadAndMirrorsTemplate() {
+        val keys = XiaomiVelaProto.SessionKeys(
+            decKey = ByteArray(16) { (it + 3).toByte() },
+            encKey = ByteArray(16) { (it + 21).toByte() },
+            decNonce = byteArrayOf(9, 8, 7, 6),
+            encNonce = byteArrayOf(5, 4, 3, 2)
+        )
+        val binaryHeader = byteArrayOf(0x01, 0x02, 0x00, 0x1A, 0x05, 0x00)
+        val helloJson = """{"type":"hello","v":"1.5.0"}"""
+        val rawPlain = binaryHeader + helloJson.toByteArray(Charsets.UTF_8)
+        val ct = XiaomiVelaProto.aes128CtrTransform(keys.decKey, keys.decKey.copyOf(16), rawPlain)
+
+        val dec = XiaomiVelaProto.decryptDataPayloadAuto(
+            opcode = XiaomiVelaProto.OPCODE_ENCRYPTED,
+            rawPayload = ct,
+            frameSeq = 4,
+            sessionKeys = keys,
+            lockedMode = XiaomiVelaProto.DataCipherMode.AES_CTR_KEY_AS_IV,
+            expectedCounter = 0
+        )
+        assertTrue("Locked AES_CTR_KEY_AS_IV must decrypt binary-prefixed QAIC payload", dec.verified)
+        assertArrayEquals(rawPlain, dec.plaintext)
+
+        val inspected = XiaomiVelaProto.inspectIncomingInterconnectPacket(
+            l2Channel = XiaomiVelaProto.CHANNEL_LYRA,
+            decryptedPayload = dec.plaintext
+        )
+        assertNotNull("Must learn binary-prefixed QAIC envelope", inspected)
+        assertEquals(helloJson, inspected!!.jsonText)
+        assertArrayEquals(binaryHeader, inspected.envelope.binaryPrefix)
+
+        val navJson = """{"type":"nav_frame","m":"RIGHT","d":"90 m","r":"Hai Bà Trưng"}"""
+        val (replyCh, replyBytes) = XiaomiVelaProto.buildInterconnectFromTemplate(
+            template = inspected.envelope,
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            payloadBytes = navJson.toByteArray(Charsets.UTF_8)
+        )
+        assertEquals(XiaomiVelaProto.CHANNEL_LYRA, replyCh)
+        assertArrayEquals(binaryHeader + navJson.toByteArray(Charsets.UTF_8), replyBytes)
+    }
+
+    @Test
+    fun buildsInterconnection25MessagePacket() {
+        val sampleJson = """{"type":"nav_frame","m":"STRAIGHT","d":"200 m","r":"Lê Duẩn"}"""
+        val pkt = XiaomiVelaProto.buildInterconnection25MessagePacket(
+            packageId = "com.aistudio.bandnav.mxbvkp",
+            payloadBytes = sampleJson.toByteArray(Charsets.UTF_8)
+        )
+        val header = XiaomiVelaProto.inspectWearPacketHeader(pkt)
+        assertNotNull(header)
+        assertEquals(XiaomiVelaProto.PACKET_TYPE_INTERCONNECTION_25, header!!.first)
+        assertEquals(1, header.second)
+
+        val top = XiaomiVelaProto.decodeProtoFieldsStrict(pkt)!!
+        val container = top.first { it.fieldNumber == 27 && it.wireType == 2 }.bytesValue
+        val body = XiaomiVelaProto.decodeProtoFieldsStrict(container)!!.first { it.fieldNumber == 1 }.bytesValue
+        val fields = XiaomiVelaProto.decodeProtoFieldsStrict(body)!!
+        assertEquals("com.aistudio.bandnav.mxbvkp", fields.first { it.fieldNumber == 1 }.bytesValue.toString(Charsets.UTF_8))
+        assertEquals(sampleJson, fields.first { it.fieldNumber == 2 }.bytesValue.toString(Charsets.UTF_8))
     }
 }
